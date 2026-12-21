@@ -112,7 +112,9 @@ const saveMeta = (key, value) => DB.put('meta', { key, value });
 const planById = id => S.plans.find(p => p.id === id);
 const plansIn = level => S.plans.filter(p => p.level === level).sort((a, b) => a.number - b.number || numericSort(a.title || '', b.title || ''));
 const planBlobIds = p => { const ids = []; for (const l of p.lessons) for (const it of l.items) { if (it.imageId) ids.push(it.imageId); for (const r of it.recordings) ids.push(r.blobId); } return ids; };
-const planTitle = p => p.title || p.lessons.map(l => l.title).filter(Boolean).join(' · ') || 'Untitled plan';
+const isExpr = t => /^expressions?\b/i.test((t || '').trim());
+const titleLessons = lessons => lessons.map(l => l.title).filter(Boolean).sort((a, b) => isExpr(a) - isExpr(b));
+const planTitle = p => p.title || titleLessons(p.lessons).join(' · ') || 'Untitled plan';
 const firstImage = p => { for (const l of p.lessons) for (const it of l.items) if (it.imageId) return it.imageId; return null; };
 const itemCount = p => p.lessons.reduce((n, l) => n + l.items.length, 0);
 const recCount = p => p.lessons.reduce((n, l) => n + l.items.reduce((m, it) => m + it.recordings.length, 0), 0);
@@ -856,7 +858,7 @@ async function runImport(entries, ui = {}) {
   } else {
     const parsed = parseImmerse(entries);
     cultureEntry = parsed.culture;
-    for (const ip of parsed.plans) incoming.push({ level: ip.level, number: ip.number, label: ip.lessons.map(l => l.title).join(' · '), lessonCount: ip.lessons.length, source: { type: 'immerse', ip } });
+    for (const ip of parsed.plans) incoming.push({ level: ip.level, number: ip.number, label: titleLessons(ip.lessons).join(' · '), lessonCount: ip.lessons.length, source: { type: 'immerse', ip } });
   }
   if (!incoming.length && !cultureEntry) { toast('Nothing to import — no Level/Plan folders found'); return null; }
 
