@@ -1,0 +1,9 @@
+# Lesson Plans
+
+Offline lesson planner for Immerse-style (BEC) language learning: levels, plans, lessons, photo/recording items, routines and culture questions.
+
+- All data is stored on each device (IndexedDB). Nothing is uploaded.
+- Import: Immerse export folder (or any Level/Plan folder), a zip of it, Culture Questions.md, or plan/lesson/backup .zip files from this app.
+- Export: one plan, one lesson, a whole level, or a full backup, as .zip. Folder layout matches the Immerse export (Level N/Plan NN/NN - lesson/NN - item/image + 01.m4a), plus lessonplan.json for notes, routines, transcriptions, dates and status.
+
+Host the folder on any static HTTPS host (GitHub Pages, Netlify, Cloudflare Pages). Then open it in Safari and Add to Home Screen (iPhone/iPad) or Add to Dock (Mac).

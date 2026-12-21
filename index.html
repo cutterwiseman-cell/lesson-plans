@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lesson Plans</title>
+<meta name="theme-color" content="#f4efe6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Lesson Plans">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <header class="topbar">
+    <a class="brand" href="#/">Lesson Plans</a>
+    <nav class="topnav" aria-label="Main">
+      <a href="#/" data-nav="plans">Plans</a>
+      <a href="#/culture" data-nav="culture">Culture</a>
+      <a href="#/routines" data-nav="routines">Routines</a>
+      <a href="#/data" data-nav="data">Import / Export</a>
+    </nav>
+  </header>
+  <main id="view" tabindex="-1"></main>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="vendor/jszip.min.js"></script>
+<script src="culture-default.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
