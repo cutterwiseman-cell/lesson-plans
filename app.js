@@ -126,6 +126,15 @@ function newPlan(level, number) {
     lessons: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   };
 }
+const isRoutineLevel = level => level === 2;
+const isSetting = it => it.kind === 'setting' || (it.kind !== 'step' && /^setting\s*photo/i.test(it.label || ''));
+// display order for a lesson: in routine levels, setting photos first, then steps
+function lessonOrder(level, l) {
+  const idx = l.items.map((_, i) => i);
+  if (!isRoutineLevel(level)) return idx.map(i => ({ ii: i, kind: 'item', n: i + 1 }));
+  const set = idx.filter(i => isSetting(l.items[i])), steps = idx.filter(i => !isSetting(l.items[i]));
+  return [...set.map((i, k) => ({ ii: i, kind: 'setting', n: k + 1 })), ...steps.map((i, k) => ({ ii: i, kind: 'step', n: k + 1, of: steps.length }))];
+}
 const newLesson = title => ({ id: uid(), title: title || 'New lesson', notes: '', items: [] });
 const newItem = label => ({ id: uid(), label: label || '', imageId: null, imageName: '', recordings: [], transcription: '', notes: '' });
 
@@ -247,7 +256,6 @@ function route() {
   if (a === 'plan' && b) return renderPlan(b);
   if (a === 'session' && b) return renderSession(b, parseInt(c || '0', 10));
   if (a === 'culture') return renderCulture();
-  if (a === 'routines') return renderRoutines();
   if (a === 'data') return renderData();
   return renderHome();
 }
@@ -291,6 +299,14 @@ async function renderHome() {
 }
 
 /* ---------- Plan detail ---------- */
+function itemCard(it, li, ii, tag) {
+  return `<button class="item-card" data-item="${li}:${ii}">
+    <span class="item-num">${esc(tag)}</span>
+    <div class="item-img ${it.imageId ? '' : 'text-only'}" data-img="${it.imageId || ''}">${it.imageId ? '' : `<span>${esc(it.label) || ICON.image}</span>`}</div>
+    <div class="item-body">${it.imageId ? `<div class="item-label">${esc(it.label) || '<span class="muted">No label</span>'}</div>` : ''}
+    <div class="item-sub"><span>${it.recordings.length} rec</span>${it.transcription ? '<span>· text</span>' : ''}</div></div>
+  </button>`;
+}
 async function renderPlan(id) {
   const p = planById(id);
   const v = $('#view');
@@ -317,18 +333,6 @@ async function renderPlan(id) {
     </div>
 
     <section class="panel">
-      <div class="panel-head"><h2>Routines</h2>
-        ${others.length ? `<button class="btn ghost small" id="r-copy">Copy from another plan</button>` : ''}
-        <button class="btn ghost small" id="r-reset">Reset to Level ${p.level} routines</button>
-        <button class="btn small" id="r-add">+ Add</button>
-      </div>
-      ${p.routines.length ? `<ul class="routine-list">${p.routines.map((r, i) => `
-        <li class="${r.done ? 'checked' : ''}"><input type="checkbox" data-ri="${i}" ${r.done ? 'checked' : ''} aria-label="Done"><span>${esc(r.text)}</span>
-        <button class="btn ghost icon" data-rdel="${i}" aria-label="Remove">${ICON.x}</button></li>`).join('')}</ul>`
-      : `<p class="muted small">No routines on this plan. Set up your standard Level ${p.level} routines under <a href="#/routines">Routines</a>, then reset, or add them here.</p>`}
-    </section>
-
-    <section class="panel">
       <div class="panel-head"><h2>Notes</h2></div>
       <textarea class="input" id="p-notes" placeholder="Goals, helper, what to review…">${esc(p.notes)}</textarea>
     </section>
@@ -337,27 +341,29 @@ async function renderPlan(id) {
       <section class="panel lesson" data-li="${li}">
         <div class="lesson-head">
           <input class="lesson-title" value="${esc(l.title)}" data-ltitle="${li}" aria-label="Lesson title">
-          <span class="muted small">${l.items.length} items</span>
+          <span class="muted small">${isRoutineLevel(p.level) ? 'Routine · ' + l.items.filter(x => !isSetting(x)).length + ' steps' : l.items.length + ' items'}</span>
           <a class="btn small" href="#/session/${p.id}/${li}">${ICON.play} Session</a>
           <button class="btn ghost icon" data-lup="${li}" ${li === 0 ? 'disabled' : ''} aria-label="Move lesson up">${ICON.up}</button>
           <button class="btn ghost icon" data-ldown="${li}" ${li === p.lessons.length - 1 ? 'disabled' : ''} aria-label="Move lesson down">${ICON.down}</button>
           <button class="btn ghost icon" data-lexport="${li}" aria-label="Export lesson">${ICON.share}</button>
           <button class="btn ghost icon danger" data-ldel="${li}" aria-label="Delete lesson">${ICON.trash}</button>
         </div>
+        ${isRoutineLevel(p.level) ? (() => { const ord = lessonOrder(p.level, l); const set = ord.filter(o => o.kind === 'setting'), st = ord.filter(o => o.kind === 'step'); return `
+        <div class="sub-label">Setting</div>
+        <div class="item-grid">${set.map(o => itemCard(l.items[o.ii], li, o.ii, 'Setting')).join('')}<button class="add-card" data-addsetting="${li}">+ Add setting photo</button></div>
+        <div class="sub-label">Steps <span class="muted">${st.length}</span></div>
+        <div class="item-grid">${st.map(o => itemCard(l.items[o.ii], li, o.ii, 'Step ' + o.n)).join('')}
+          <button class="add-card" data-additem="${li}">+ Add step</button>
+          <button class="add-card" data-addphotos="${li}">+ Add step photos</button>
+        </div>`; })() : `
         <div class="item-grid">
-          ${l.items.map((it, ii) => `
-            <button class="item-card" data-item="${li}:${ii}">
-              <span class="item-num">${pad2(ii + 1)}</span>
-              <div class="item-img ${it.imageId ? '' : 'text-only'}" data-img="${it.imageId || ''}">${it.imageId ? '' : `<span>${esc(it.label) || ICON.image}</span>`}</div>
-              <div class="item-body">${it.imageId ? `<div class="item-label">${esc(it.label) || '<span class="muted">No label</span>'}</div>` : ''}
-              <div class="item-sub"><span>${it.recordings.length} rec</span>${it.transcription ? '<span>· text</span>' : ''}</div></div>
-            </button>`).join('')}
+          ${l.items.map((it, ii) => itemCard(it, li, ii, pad2(ii + 1))).join('')}
           <button class="add-card" data-additem="${li}">+ Add item</button>
           <button class="add-card" data-addphotos="${li}">+ Add photos</button>
-        </div>
+        </div>`}
       </section>`).join('')}
     </div>
-    <div class="row"><button class="btn" id="add-lesson">+ Add lesson</button><button class="btn" id="import-lesson">Import lesson file</button></div>`;
+    <div class="row"><button class="btn" id="add-lesson">+ Add ${isRoutineLevel(p.level) ? 'routine' : 'lesson'}</button><button class="btn" id="import-lesson">Import lesson file</button></div>`;
 
   const save = () => savePlan(p);
   const ti = $('#p-title', v);
@@ -378,26 +384,6 @@ async function renderPlan(id) {
   };
   $('#p-export', v).onclick = () => exportPlan(p);
 
-  // routines
-  $$('[data-ri]', v).forEach(cb => cb.onchange = () => { p.routines[+cb.dataset.ri].done = cb.checked; cb.closest('li').classList.toggle('checked', cb.checked); save(); });
-  $$('[data-rdel]', v).forEach(b => b.onclick = () => { p.routines.splice(+b.dataset.rdel, 1); save().then(() => renderPlan(id)); });
-  $('#r-add', v).onclick = async () => {
-    const t = await textPrompt('Add routine', '', 'e.g. Review last session’s recordings');
-    if (t) { p.routines.push({ text: t, done: false }); await save(); renderPlan(id); }
-  };
-  $('#r-reset', v).onclick = async () => {
-    if (p.routines.length && !await confirmDialog('Reset routines?', `Replace this plan’s routines with your standard Level ${p.level} routines. Checkmarks will be cleared.`, 'Reset')) return;
-    p.routines = (S.routines[p.level] || []).map(text => ({ text, done: false })); await save(); renderPlan(id);
-  };
-  const rc = $('#r-copy', v);
-  if (rc) rc.onclick = async () => {
-    const pick = await modal(`<div class="sheet-head"><h2>Copy routines from</h2></div>
-      <ul class="export-list">${others.map(o => `<li><span>Plan ${pad2(o.number)} — ${esc(planTitle(o))} <span class="muted">(${o.routines.length})</span></span><button class="btn small" data-close="${o.id}">Copy</button></li>`).join('')}</ul>
-      <div class="actions"><button class="btn" data-close="">Cancel</button></div>`);
-    const o = pick && planById(pick);
-    if (o) { p.routines = o.routines.map(r => ({ text: r.text, done: false })); await save(); renderPlan(id); }
-  };
-
   // lessons
   $$('[data-ltitle]', v).forEach(inp => inp.onchange = () => { p.lessons[+inp.dataset.ltitle].title = inp.value.trim(); save(); });
   const move = (arr, i, d) => { const j = i + d; if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; };
@@ -411,7 +397,7 @@ async function renderPlan(id) {
     await DB.delMany('blobs', ids); p.lessons.splice(+b.dataset.ldel, 1); await save(); renderPlan(id);
   });
   $('#add-lesson', v).onclick = async () => {
-    const t = await textPrompt('New lesson', '', 'e.g. Market vocabulary');
+    const t = isRoutineLevel(p.level) ? await textPrompt('New routine', '', 'e.g. Making luluta') : await textPrompt('New lesson', '', 'e.g. Market vocabulary');
     if (t) { p.lessons.push(newLesson(t)); await save(); renderPlan(id); }
   };
   $('#import-lesson', v).onclick = async () => {
@@ -419,15 +405,24 @@ async function renderPlan(id) {
     if (files[0]) await importLessonFileInto(p, files[0]);
   };
   $$('[data-additem]', v).forEach(b => b.onclick = async () => {
-    const li = +b.dataset.additem; const it = newItem(''); p.lessons[li].items.push(it); await save();
+    const li = +b.dataset.additem; const it = newItem(''); if (isRoutineLevel(p.level)) it.kind = 'step'; p.lessons[li].items.push(it); await save();
     await editItem(p, li, p.lessons[li].items.length - 1, true); renderPlan(id);
   });
   $$('[data-addphotos]', v).forEach(b => b.onclick = async () => {
     const li = +b.dataset.addphotos;
     const files = await pickFiles({ accept: 'image/*', multiple: true });
     if (!files.length) return;
-    for (const f of files) { const it = newItem(f.name.replace(/\.[^.]+$/, '')); it.imageId = await putBlob(f, f.name); it.imageName = 'image.' + (extOf(f.name) || 'jpeg'); p.lessons[li].items.push(it); }
+    for (const f of files) { const it = newItem(f.name.replace(/\.[^.]+$/, '')); if (isRoutineLevel(p.level)) it.kind = 'step'; it.imageId = await putBlob(f, f.name); it.imageName = 'image.' + (extOf(f.name) || 'jpeg'); p.lessons[li].items.push(it); }
     await save(); toast(`Added ${files.length} photo${files.length === 1 ? '' : 's'}`); renderPlan(id);
+  });
+  $$('[data-addsetting]', v).forEach(b => b.onclick = async () => {
+    const l = p.lessons[+b.dataset.addsetting];
+    const [f] = await pickFiles({ accept: 'image/*' }); if (!f) return;
+    const n = l.items.filter(isSetting).length + 1;
+    const it = newItem('Setting Photo ' + n); it.kind = 'setting';
+    it.imageId = await putBlob(f, f.name); it.imageName = 'image.' + (extOf(f.name) || 'jpeg');
+    let at = 0; l.items.forEach((x, i) => { if (isSetting(x)) at = i + 1; });
+    l.items.splice(at, 0, it); await save(); renderPlan(id);
   });
   $$('[data-item]', v).forEach(b => b.onclick = async () => { const [li, ii] = b.dataset.item.split(':').map(Number); await editItem(p, li, ii); renderPlan(id); });
   for (const el of $$('[data-img]', v)) { if (el.dataset.img) blobUrl(el.dataset.img).then(u => { if (u) el.style.backgroundImage = `url("${u}")`; }); }
@@ -447,10 +442,14 @@ function textPrompt(title, value = '', placeholder = '') {
 function editItem(p, li, ii, isNew = false) {
   const lesson = p.lessons[li];
   const it = lesson.items[ii];
-  return modal(`<div class="sheet-head"><h2>${isNew ? 'New item' : 'Item ' + pad2(ii + 1)}</h2><button class="btn ghost icon" data-close="" aria-label="Close">${ICON.x}</button></div>
+  const routine = isRoutineLevel(p.level);
+  const ord = lessonOrder(p.level, lesson).find(o => o.ii === ii);
+  const heading = routine ? (isSetting(it) ? 'Setting photo' : (isNew ? 'New step' : 'Step ' + ord.n)) : (isNew ? 'New item' : 'Item ' + pad2(ii + 1));
+  return modal(`<div class="sheet-head"><h2>${heading}</h2><button class="btn ghost icon" data-close="" aria-label="Close">${ICON.x}</button></div>
     <div class="editor-img" id="e-img">${ICON.image}</div>
     <div class="row"><button class="btn small" id="e-photo">${it.imageId ? 'Replace photo' : 'Add photo'}</button>${it.imageId ? '<button class="btn small ghost danger" id="e-rmphoto">Remove photo</button>' : ''}</div>
-    <label class="label" for="e-label">Label / prompt</label>
+    ${routine ? `<label class="row small" style="margin-top:10px"><input type="checkbox" id="e-setting" ${isSetting(it) ? 'checked' : ''}> Setting photo (not a step)</label>` : ''}
+    <label class="label" for="e-label">${routine && !isSetting(it) ? 'Step' : 'Label / prompt'}</label>
     <input class="input" style="width:100%" id="e-label" value="${esc(it.label)}" placeholder="e.g. potong bawang" ${isNew ? 'autofocus' : ''}>
     <span class="label">Recordings</span>
     <ul class="rec-list" id="e-recs"></ul>
@@ -490,6 +489,8 @@ function editItem(p, li, ii, isNew = false) {
         });
       };
       paintImg(); paintRecs();
+      const es = $('#e-setting', sh);
+      if (es) es.onchange = () => { it.kind = es.checked ? 'setting' : 'step'; save(); close(null); };
       $('#e-label', sh).onchange = e => { it.label = e.target.value.trim(); save(); };
       $('#e-trans', sh).onchange = e => { it.transcription = e.target.value; save(); };
       $('#e-notes', sh).onchange = e => { it.notes = e.target.value; save(); };
@@ -535,7 +536,7 @@ async function renderSession(id, startLesson) {
   const p = planById(id);
   if (!p) { location.hash = '#/'; return; }
   const items = [];
-  p.lessons.forEach((l, li) => l.items.forEach((it, ii) => items.push({ l, li, it, ii })));
+  p.lessons.forEach((l, li) => lessonOrder(p.level, l).forEach(o => items.push({ l, li, it: l.items[o.ii], ii: o.ii, o })));
   if (!items.length) { toast('This plan has no items yet'); location.hash = '#/plan/' + id; return; }
   let idx = Math.max(0, items.findIndex(x => x.li >= startLesson));
   let auto = false;
@@ -546,12 +547,12 @@ async function renderSession(id, startLesson) {
   const exit = () => { auto = false; Player.onEnd = null; Player.stop(); if (Recorder.active) Recorder.stop(); document.removeEventListener('keydown', onKey); location.hash = '#/plan/' + id; };
 
   async function paint() {
-    const { l, it, ii } = items[idx];
+    const { l, it, o } = items[idx];
     const u = await blobUrl(it.imageId);
     wrap.innerHTML = `
       <div class="session-top">
         <button class="btn icon" id="s-exit" aria-label="Exit session">${ICON.x}</button>
-        <div class="title">Plan ${pad2(p.number)} · ${esc(l.title)} · ${ii + 1}/${l.items.length}</div>
+        <div class="title">Plan ${pad2(p.number)} · ${esc(l.title)} · ${o.kind === 'setting' ? 'Setting' : o.kind === 'step' ? `Step ${o.n}/${o.of}` : `${o.n}/${l.items.length}`}</div>
         <button class="btn small" id="s-auto">${auto ? 'Stop auto-play' : 'Auto-play'}</button>
       </div>
       <div class="session-stage" id="s-stage">${u ? `<img src="${u}" alt="${esc(it.label)}">` : `<div class="noimg">${esc(it.label || '—')}</div>`}</div>
@@ -607,39 +608,6 @@ async function renderSession(id, startLesson) {
   };
   document.addEventListener('keydown', onKey);
   paint();
-}
-
-/* ---------- Routines templates ---------- */
-function renderRoutines() {
-  const v = $('#view');
-  v.innerHTML = `<div class="page-head"><div><h1>Routines</h1><div class="muted small">Your standard routines for each level. New plans start with these.</div></div></div>
-    ${LEVELS.map(l => `<section class="panel"><div class="panel-head"><h2>Level ${l}</h2><button class="btn small" data-radd="${l}">+ Add</button></div>
-      ${S.routines[l].length ? `<ul class="routine-list">${S.routines[l].map((t, i) => `<li><span>${esc(t)}</span>
-        <button class="btn ghost icon" data-rup="${l}:${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move up">${ICON.up}</button>
-        <button class="btn ghost icon" data-redit="${l}:${i}" aria-label="Edit">✎</button>
-        <button class="btn ghost icon" data-rdel="${l}:${i}" aria-label="Remove">${ICON.x}</button></li>`).join('')}</ul>`
-      : '<p class="muted small">No routines yet.</p>'}
-      <div class="row" style="margin-top:10px"><button class="btn ghost small" data-rpaste="${l}">Paste a list</button>${S.plans.some(p => p.level === l) ? `<button class="btn ghost small" data-rapply="${l}">Apply to all Level ${l} plans</button>` : ''}</div>
-    </section>`).join('')}`;
-  const save = () => saveMeta('routines', S.routines).then(renderRoutines);
-  $$('[data-radd]', v).forEach(b => b.onclick = async () => { const t = await textPrompt(`Add Level ${b.dataset.radd} routine`); if (t) { S.routines[b.dataset.radd].push(t); save(); } });
-  $$('[data-redit]', v).forEach(b => b.onclick = async () => { const [l, i] = b.dataset.redit.split(':').map(Number); const t = await textPrompt('Edit routine', S.routines[l][i]); if (t) { S.routines[l][i] = t; save(); } });
-  $$('[data-rdel]', v).forEach(b => b.onclick = () => { const [l, i] = b.dataset.rdel.split(':').map(Number); S.routines[l].splice(i, 1); save(); });
-  $$('[data-rup]', v).forEach(b => b.onclick = () => { const [l, i] = b.dataset.rup.split(':').map(Number); const a = S.routines[l]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; save(); });
-  $$('[data-rpaste]', v).forEach(b => b.onclick = async () => {
-    const l = b.dataset.rpaste;
-    const txt = await modal(`<div class="sheet-head"><h2>Paste Level ${l} routines</h2></div><p class="muted small">One routine per line. These are added to the end of the list.</p>
-      <textarea class="input" id="rp" style="min-height:180px" autofocus></textarea>
-      <div class="actions"><button class="btn" data-close="">Cancel</button><button class="btn primary" id="rp-ok">Add</button></div>`,
-      { onOpen: (sh, close) => { $('#rp-ok', sh).onclick = () => close($('#rp', sh).value); } });
-    if (txt) { txt.split('\n').map(s => s.replace(/^\s*([-*•]|\d+[.)])\s*/, '').trim()).filter(Boolean).forEach(t => S.routines[l].push(t)); save(); }
-  });
-  $$('[data-rapply]', v).forEach(b => b.onclick = async () => {
-    const l = +b.dataset.rapply;
-    if (!await confirmDialog('Apply to all plans?', `Every Level ${l} plan’s routines will be replaced with this list. Checkmarks are cleared.`, 'Apply')) return;
-    const ps = S.plans.filter(p => p.level === l); ps.forEach(p => { p.routines = S.routines[l].map(text => ({ text, done: false })); });
-    await DB.putMany('plans', ps); toast(`Updated ${ps.length} plans`);
-  });
 }
 
 /* ---------- Culture questions ---------- */
@@ -712,9 +680,9 @@ function planToZipTree(p, lessonIdxs) {
   lessonIdxs.forEach((li, k) => {
     const l = p.lessons[li];
     const lpath = `${base}/${pad2(k + 1)} - ${safeName(l.title)}`;
-    const items = l.items.map((it, ii) => {
+    const items = lessonOrder(p.level, l).map(o => l.items[o.ii]).map((it, ii) => {
       const ipath = `${lpath}/${pad2(ii + 1)} - ${safeName(it.label || 'item')}`;
-      const out = { label: it.label, transcription: it.transcription, notes: it.notes, image: null, recordings: [] };
+      const out = { label: it.label, kind: it.kind || undefined, transcription: it.transcription, notes: it.notes, image: null, recordings: [] };
       if (it.imageId) { const name = it.imageName || 'image.jpeg'; out.image = `${ipath}/${name}`; files.push({ path: out.image, blobId: it.imageId }); }
       const used = new Set();
       it.recordings.forEach(r => {
@@ -918,7 +886,7 @@ async function fillFromManifest(plan, mp, findBlob) {
 async function lessonFromManifest(l, findBlob) {
   const lesson = newLesson(l.title); lesson.notes = l.notes || '';
   for (const it of l.items) {
-    const item = newItem(it.label); item.transcription = it.transcription || ''; item.notes = it.notes || '';
+    const item = newItem(it.label); if (it.kind) item.kind = it.kind; item.transcription = it.transcription || ''; item.notes = it.notes || '';
     if (it.image) { const b = findBlob(it.image); if (b) { const name = it.image.split('/').pop(); item.imageId = await putBlob(withType(b, name), name); item.imageName = name; } }
     for (const r of it.recordings || []) { const b = findBlob(r.path); if (b) { const name = r.path.split('/').pop(); item.recordings.push({ id: uid(), name: r.name || name, blobId: await putBlob(withType(b, name), name) }); } }
     lesson.items.push(item);
@@ -981,7 +949,7 @@ async function renderData() {
     </section>
     <section class="panel">
       <div class="panel-head"><h2>Full backup</h2></div>
-      <p class="small muted">One file with every plan, your routines and culture answers. Use this occasionally as a safety copy; day to day, send single plans.</p>
+      <p class="small muted">One file with every plan and your culture answers. Use this occasionally as a safety copy; day to day, send single plans.</p>
       <button class="btn" id="ex-all">Export everything</button>
       <div class="progress hidden" id="ex-prog"><div></div></div>
     </section>
@@ -1028,7 +996,7 @@ async function renderData() {
   $('#ex-all', v).onclick = () => { if (!S.plans.length) return toast('Nothing to export yet'); withProg(pr => exportMany(S.plans.slice().sort((a, b) => a.level - b.level || a.number - b.number), `Lesson Plans backup ${today()}.zip`, pr)); };
   const ps = $('#persist', v); if (ps) ps.onclick = async () => { const ok = navigator.storage && navigator.storage.persist ? await navigator.storage.persist() : false; toast(ok ? 'Data will be kept' : 'The browser didn’t allow it yet — add the app to your Home Screen'); renderData(); };
   $('#wipe', v).onclick = async () => {
-    if (!await confirmDialog('Erase everything?', 'All plans, photos, recordings, routines and culture answers on this device will be deleted. Other devices aren’t affected.', 'Erase', true)) return;
+    if (!await confirmDialog('Erase everything?', 'All plans, photos, recordings and culture answers on this device will be deleted. Other devices aren’t affected.', 'Erase', true)) return;
     await DB.tx('plans', 'readwrite', s => s.clear()); await DB.tx('blobs', 'readwrite', s => s.clear()); await DB.tx('meta', 'readwrite', s => s.clear());
     urlCache.forEach(u => URL.revokeObjectURL(u)); urlCache.clear();
     await loadAll(); toast('All data erased'); renderData();
