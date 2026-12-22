@@ -475,6 +475,8 @@ const Sync = {
   async mediaRun() {
     if (this.mediaRunning || !this.account) return;
     this.mediaRunning = true; const acct = this.account.id;
+    // iPhone can drop the lock while the app is paused; a newer pass then takes over from this one
+    const pass = this.pass = {};
     const work = async lock => {
       if (lock === null) return;
       const used = [...this.used()];
@@ -483,11 +485,11 @@ const Sync = {
       const ok = id => (this.failed.get(id) || 0) < Date.now();
       const jobs = [
         ...used.filter(id => this.local.has(id) && !this.remote.has(id) && ok(id)).map(id => () => this.upload(id)),
-        ...(this.media === 'all' ? missing.filter(id => this.remote.has(id) && ok(id)).map(id => () => this.fetchBlob(id)) : []),
+        ...(this.media === 'all' ? missing.filter(id => this.remote.has(id) && ok(id)).map(id => () => this.local.has(id) ? null : this.fetchBlob(id)) : []),
       ];
       if (jobs.length) {
-        this.mediaErr = ''; this.prog = { done: 0, total: jobs.length }; this.paintChip(); let stop = null;
-        const worker = async () => { while (jobs.length && !stop && navigator.onLine && this.account && this.account.id === acct) { try { await jobs.shift()(); } catch (e) { if (isNetErr(e)) stop = e; else this.mediaErr = e.message || String(e); } if (this.prog) this.prog.done++; this.paintChip(); } };
+        this.mediaErr = ''; const prog = this.prog = { done: 0, total: jobs.length }; this.paintChip(); let stop = null;
+        const worker = async () => { while (jobs.length && !stop && this.pass === pass && navigator.onLine && this.account && this.account.id === acct) { try { await jobs.shift()(); } catch (e) { if (isNetErr(e)) stop = e; else this.mediaErr = e.message || String(e); } prog.done++; this.paintChip(); } };
         await Promise.all([worker(), worker(), worker(), worker()]);
         if (stop) throw stop;
       }
