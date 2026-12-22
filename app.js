@@ -25,6 +25,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const numericSort = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
 const ICON = {
+  grip: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
   stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
@@ -705,12 +706,80 @@ async function renderHome() {
 
 /* ---------- Plan detail ---------- */
 function itemCard(it, li, ii, tag) {
-  return `<button class="item-card" data-item="${li}:${ii}">
+  const kind = tag === 'Setting' ? 'setting' : 'item';
+  return `<div class="item-cell" data-cell="${li}:${kind}" data-id="${esc(it.id)}"><button class="item-card" data-item="${li}:${ii}">
     <span class="item-num">${esc(tag)}</span>
     <div class="item-img ${it.imageId ? '' : 'text-only'}" data-img="${it.imageId || ''}">${it.imageId ? '' : `<span>${esc(it.label) || ICON.image}</span>`}</div>
     <div class="item-body">${it.imageId ? `<div class="item-label">${esc(it.label) || '<span class="muted">No label</span>'}</div>` : ''}
     <div class="item-sub"><span>${it.recordings.length} rec</span>${it.transcription ? '<span>· text</span>' : ''}</div></div>
-  </button>`;
+  </button><button class="drag-handle" aria-label="Drag to move ${esc(tag)}, or use the arrow keys" title="Drag to move">${ICON.grip}</button></div>`;
+}
+// Puts one group (steps, setting photos or items) into the given order; other items keep their places.
+function reorderItems(p, li, ids) {
+  const items = p.lessons[li].items, slots = [], by = new Map(items.map(x => [x.id, x]));
+  items.forEach((x, i) => { if (ids.includes(x.id)) slots.push(i); });
+  ids.filter(i => by.has(i)).forEach((id, k) => { items[slots[k]] = by.get(id); });
+}
+function enableDrag(p, v) {
+  const group = cell => $$('.item-cell', cell.parentElement).filter(c => c.dataset.cell === cell.dataset.cell);
+  const commit = async (cell, order) => {
+    const y = scrollY, id = cell.dataset.id;
+    reorderItems(p, +cell.dataset.cell.split(':')[0], order.map(c => c.dataset.id));
+    await savePlan(p); await renderPlan(p.id); scrollTo(0, y); return id;
+  };
+  const start = (cell, e0, needMove) => {
+    const all = group(cell); let order = all.slice(), ghost = null, raf = 0, x = e0.clientX, y = e0.clientY, free = null;
+    const box = cell.getBoundingClientRect(), dx = x - box.left, dy = y - box.top;
+    const setOrder = () => {
+      order.forEach((c, i) => { c.style.order = i; const n = $('.item-num', c), t = n.textContent; n.textContent = t.startsWith('Step') ? 'Step ' + (i + 1) : t === 'Setting' ? t : pad2(i + 1); });
+      $$('.add-card', cell.parentElement).forEach(c => { c.style.order = all.length; });
+      if (ghost) $('.item-num', ghost).textContent = $('.item-num', cell).textContent;
+    };
+    const lift = () => {
+      free = Sync.hold(); ghost = cell.cloneNode(true); ghost.className = 'item-cell drag-ghost'; ghost.style.width = box.width + 'px'; ghost.style.height = box.height + 'px';
+      document.body.appendChild(ghost); cell.classList.add('dragging'); document.body.classList.add('is-dragging'); setOrder(); tick();
+    };
+    const tick = () => {
+      const edge = 90, top = $('.topbar').getBoundingClientRect().bottom;
+      if (y < top + edge) scrollBy(0, -Math.min(16, (top + edge - y) / 5)); else if (y > innerHeight - edge) scrollBy(0, Math.min(16, (y - innerHeight + edge) / 5));
+      ghost.style.transform = `translate(${x - dx}px, ${y - dy}px) scale(1.03)`;
+      const hit = el => { const b = el.getBoundingClientRect(); return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom; };
+      const over = order.find(hit); let to = over ? order.indexOf(over) : $$('.add-card', cell.parentElement).some(hit) ? order.length - 1 : -1;
+      const from = order.indexOf(cell);
+      if (to >= 0 && to !== from) { order.splice(from, 1); order.splice(to, 0, cell); setOrder(); }
+      raf = requestAnimationFrame(tick);
+    };
+    const move = e => {
+      if (e.pointerId !== e0.pointerId) return; x = e.clientX; y = e.clientY;
+      if (!ghost && Math.hypot(x - e0.clientX, y - e0.clientY) > 6) lift();
+    };
+    const end = async (e, cancel) => {
+      if (e.pointerId !== undefined && e.pointerId !== e0.pointerId) return;
+      ['pointermove', 'pointerup', 'pointercancel', 'keydown'].forEach(t => document.removeEventListener(t, on, true));
+      if (!ghost) return;
+      cancelAnimationFrame(raf); ghost.remove(); document.body.classList.remove('is-dragging'); cell.classList.remove('dragging');
+      const stop = ev => { ev.preventDefault(); ev.stopPropagation(); }; document.addEventListener('click', stop, true); setTimeout(() => document.removeEventListener('click', stop, true), 60);
+      try {
+        if (cancel || order.every((c, i) => c === all[i])) { order = all; setOrder(); } else await commit(cell, order);
+      } finally { free(); }
+    };
+    const on = e => { if (e.type === 'pointermove') move(e); else if (e.type === 'keydown') { if (e.key === 'Escape') end(e, true); } else end(e, e.type === 'pointercancel'); };
+    ['pointermove', 'pointerup', 'pointercancel', 'keydown'].forEach(t => document.addEventListener(t, on, true));
+    if (!needMove) lift();
+  };
+  $$('.item-cell', v).forEach(cell => {
+    const h = $('.drag-handle', cell);
+    h.onpointerdown = e => { if (e.button) return; if (e.pointerType === 'mouse') e.preventDefault(); if (document.activeElement) document.activeElement.blur(); start(cell, e, false); };
+    h.oncontextmenu = e => e.preventDefault();
+    $('.item-card', cell).onpointerdown = e => { if (e.pointerType === 'mouse' && !e.button) start(cell, e, true); };
+    $('.item-card', cell).ondragstart = e => e.preventDefault();
+    h.onkeydown = async e => {
+      const d = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key]; if (!d) return; e.preventDefault();
+      const o = group(cell), i = o.indexOf(cell); if (!o[i + d]) return;
+      [o[i], o[i + d]] = [o[i + d], o[i]]; const id = await commit(cell, o);
+      const again = $$('.item-cell').find(c => c.dataset.id === id); if (again) $('.drag-handle', again).focus();
+    };
+  });
 }
 async function renderPlan(id) {
   const p = planById(id);
@@ -827,7 +896,15 @@ async function renderPlan(id) {
     let at = 0; l.items.forEach((x, i) => { if (isSetting(x)) at = i + 1; });
     l.items.splice(at, 0, it); await save(); renderPlan(id);
   });
-  $$('[data-item]', v).forEach(b => b.onclick = async () => { const [li, ii] = b.dataset.item.split(':').map(Number); await editItem(p, li, ii); renderPlan(id); });
+  $$('[data-item]', v).forEach(b => b.onclick = async () => {
+    const [li, ii] = b.dataset.item.split(':').map(Number); let r = await editItem(p, li, ii);
+    while (r && r.insertAfter !== undefined) { // add one straight after the open step
+      const it = newItem(''); if (isRoutineLevel(p.level)) it.kind = 'step';
+      const at = r.insertAfter + 1; p.lessons[li].items.splice(at, 0, it); await savePlan(p); r = await editItem(p, li, at, true);
+    }
+    const y = scrollY; await renderPlan(id); scrollTo(0, y);
+  });
+  enableDrag(p, v);
   for (const el of $$('[data-img]', v)) { if (el.dataset.img) blobUrl(el.dataset.img).then(u => { if (u) el.style.backgroundImage = `url("${u}")`; }); }
 }
 
@@ -847,7 +924,9 @@ function editItem(p, li, ii, isNew = false) {
   const it = lesson.items[ii];
   const routine = isRoutineLevel(p.level);
   const ord = lessonOrder(p.level, lesson).find(o => o.ii === ii);
-  const heading = routine ? (isSetting(it) ? 'Setting photo' : (isNew ? 'New step' : 'Step ' + ord.n)) : (isNew ? 'New item' : 'Item ' + pad2(ii + 1));
+  const heading = routine ? (isSetting(it) ? 'Setting photo' : (isNew ? 'New step · Step ' : 'Step ') + ord.n) : (isNew ? 'New item' : 'Item ' + pad2(ii + 1));
+  // neighbours in the order shown on screen, within the same group
+  const peers = lessonOrder(p.level, lesson).filter(o => o.kind === ord.kind).map(o => o.ii), at = peers.indexOf(ii);
   return modal(`<div class="sheet-head"><h2>${heading}</h2><button class="btn ghost icon" data-close="" aria-label="Close">${ICON.x}</button></div>
     <div class="editor-img" id="e-img">${ICON.image}</div>
     <div class="row"><button class="btn small" id="e-photo">${it.imageId ? 'Replace photo' : 'Add photo'}</button>${it.imageId ? '<button class="btn small ghost danger" id="e-rmphoto">Remove photo</button>' : ''}</div>
@@ -861,11 +940,12 @@ function editItem(p, li, ii, isNew = false) {
     <textarea class="input" id="e-trans" placeholder="What the helper said">${esc(it.transcription)}</textarea>
     <label class="label" for="e-notes">Notes</label>
     <textarea class="input" id="e-notes" placeholder="Meaning, grammar, culture notes">${esc(it.notes)}</textarea>
+    ${ord.kind === 'setting' ? '' : `<div class="row" style="margin-top:14px"><button class="btn small" id="e-insert">+ Insert ${routine ? 'step' : 'item'} after this</button></div>`}
     <div class="actions">
       <button class="btn ghost danger" id="e-del">${ICON.trash} Delete item</button>
       <div class="spacer"></div>
-      <button class="btn ghost icon" id="e-up" ${ii === 0 ? 'disabled' : ''} aria-label="Move earlier">${ICON.up}</button>
-      <button class="btn ghost icon" id="e-down" ${ii === lesson.items.length - 1 ? 'disabled' : ''} aria-label="Move later">${ICON.down}</button>
+      <button class="btn ghost icon" id="e-up" ${at === 0 ? 'disabled' : ''} aria-label="Move earlier">${ICON.up}</button>
+      <button class="btn ghost icon" id="e-down" ${at === peers.length - 1 ? 'disabled' : ''} aria-label="Move later">${ICON.down}</button>
       <button class="btn primary" data-close="">Done</button>
     </div>`, {
     onOpen: (sh, close) => {
@@ -927,11 +1007,12 @@ function editItem(p, li, ii, isNew = false) {
         const ids = [it.imageId, ...it.recordings.map(r => r.blobId)].filter(Boolean);
         Sync.release(ids, true); lesson.items.splice(ii, 1); await save(); close(null);
       };
-      const mv = async d => { const j = ii + d; [lesson.items[ii], lesson.items[j]] = [lesson.items[j], lesson.items[ii]]; await save(); close(null); };
+      const ins = $('#e-insert', sh); if (ins) ins.onclick = () => close({ insertAfter: lesson.items.indexOf(it) });
+      const mv = async d => { const j = peers[at + d]; [lesson.items[ii], lesson.items[j]] = [lesson.items[j], lesson.items[ii]]; await save(); close(null); };
       $('#e-up', sh).onclick = () => mv(-1);
       $('#e-down', sh).onclick = () => mv(1);
     },
-  }).then(async () => { Player.stop(); if (Recorder.active) await Recorder.stop(); });
+  }).then(async r => { Player.stop(); if (Recorder.active) await Recorder.stop(); return r; });
 }
 
 /* ---------- Session mode ---------- */

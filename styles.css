@@ -234,3 +234,13 @@ details.sub > summary .count { margin-left: auto; font-weight: 400; }
 #ac-people li > span:first-child { flex: 1; min-width: 0; }
 .panel label.row { flex-wrap: nowrap; align-items: flex-start; }
 .panel label.row input { flex: none; margin-top: 3px; }
+
+/* drag to reorder */
+.item-cell { position: relative; display: grid; min-width: 0; }
+.drag-handle { position: absolute; top: 0; right: 0; width: 44px; height: 44px; border: 0; padding: 0; background: none; display: grid; place-items: center; color: #fff; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.drag-handle svg { box-sizing: content-box; padding: 5px; background: rgba(0,0,0,.55); border-radius: 7px; }
+.item-cell.dragging { opacity: .35; }
+.item-cell.dragging .item-card { outline: 2px dashed var(--muted); outline-offset: -2px; }
+.drag-ghost { position: fixed; top: 0; left: 0; z-index: 100; pointer-events: none; box-shadow: 0 12px 30px rgba(0,0,0,.35); border-radius: 11px; }
+body.is-dragging { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+.editor-img svg { width: 48px; height: 48px; }
