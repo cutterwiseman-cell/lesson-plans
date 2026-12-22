@@ -120,7 +120,7 @@ const isExpr = t => /^expressions?\b/i.test((t || '').trim());
 const titleLessons = lessons => lessons.map(l => l.title).filter(Boolean).sort((a, b) => isExpr(a) - isExpr(b));
 const planTitle = p => p.title || titleLessons(p.lessons).join(' · ') || 'Untitled plan';
 const firstImage = p => { for (const l of p.lessons) for (const it of l.items) if (it.imageId) return it.imageId; return null; };
-const itemCount = p => p.lessons.reduce((n, l) => n + l.items.length, 0);
+const itemCount = p => p.lessons.reduce((n, l) => n + l.items.filter(i => !isQA(i)).length, 0);
 const recCount = p => p.lessons.reduce((n, l) => n + l.items.reduce((m, it) => m + it.recordings.length, 0), 0);
 
 function newPlan(level, number) {
@@ -131,13 +131,41 @@ function newPlan(level, number) {
   };
 }
 const isRoutineLevel = level => level === 2;
-const isSetting = it => it.kind === 'setting' || (it.kind !== 'step' && /^setting\s*photo/i.test(it.label || ''));
+// The twenty question types for Life Routine Q&A, with frame examples in English and Indonesian for the helper
+const QA_TYPES = [
+  ['who', 'Who', 'Who is doing this?', 'Siapa yang melakukan ini?'],
+  ['what', 'What', 'What is she doing?', 'Apa yang dia lakukan?'],
+  ['when', 'When', 'When do you do this?', 'Kapan Anda melakukan ini?'],
+  ['where', 'Where', 'Where do you do this?', 'Di mana Anda melakukan ini?'],
+  ['how', 'How', 'How do you do this?', 'Bagaimana cara melakukan ini?'],
+  ['which', 'Which', 'Which knife do you use?', 'Pisau mana yang Anda pakai?'],
+  ['why', 'Why', 'Why do you do this?', 'Mengapa Anda melakukan ini?'],
+  ['which-ones', 'Which ones', 'Which ones do you choose?', 'Yang mana saja yang Anda pilih?'],
+  ['what-kind', 'What kind', 'What kind of wood do you use?', 'Jenis kayu apa yang Anda pakai?'],
+  ['how-many', 'How many', 'How many people help?', 'Berapa orang yang membantu?'],
+  ['what-color', 'What color', 'What color is it when it is ready?', 'Apa warnanya kalau sudah siap?'],
+  ['how-long', 'How long', 'How long does it take?', 'Berapa lama waktunya?'],
+  ['how-often', 'How often', 'How often do you do this?', 'Seberapa sering Anda melakukan ini?'],
+  ['how-much', 'How much', 'How much water do you add?', 'Seberapa banyak air yang ditambahkan?'],
+  ['what-time', 'What time', 'What time do you start?', 'Jam berapa Anda mulai?'],
+  ['with-whom', 'With whom', 'With whom do you do this?', 'Dengan siapa Anda melakukan ini?'],
+  ['with-what', 'With what', 'With what do you cut it?', 'Dengan apa Anda memotongnya?'],
+  ['for-whom', 'For whom', 'For whom do you make this?', 'Untuk siapa Anda membuat ini?'],
+  ['either-or', 'Either / or', 'Do you do this in the morning or in the afternoon?', 'Anda melakukan ini pagi atau sore?'],
+  ['yes-no', 'Yes / no', 'Do you do this every day?', 'Apakah Anda melakukan ini setiap hari?'],
+];
+const isQA = it => it.kind === 'qa';
+const qaIndex = it => { const i = QA_TYPES.findIndex(t => t[0] === it.qtype); return i < 0 ? QA_TYPES.length : i; };
+const qaName = it => it.qtype === 'session' ? 'recording' : (QA_TYPES[qaIndex(it)] || [0, 'Question'])[1];
+const isStep = it => !isQA(it) && !isSetting(it);
+const isSetting = it => it.kind === 'setting' || (it.kind !== 'step' && it.kind !== 'qa' && /^setting\s*photo/i.test(it.label || ''));
 // display order for a lesson: in routine levels, setting photos first, then steps
 function lessonOrder(level, l) {
   const idx = l.items.map((_, i) => i);
   if (!isRoutineLevel(level)) return idx.map(i => ({ ii: i, kind: 'item', n: i + 1 }));
-  const set = idx.filter(i => isSetting(l.items[i])), steps = idx.filter(i => !isSetting(l.items[i]));
-  return [...set.map((i, k) => ({ ii: i, kind: 'setting', n: k + 1 })), ...steps.map((i, k) => ({ ii: i, kind: 'step', n: k + 1, of: steps.length }))];
+  const set = idx.filter(i => isSetting(l.items[i])), steps = idx.filter(i => isStep(l.items[i]));
+  const qa = idx.filter(i => isQA(l.items[i])).sort((a, b) => qaIndex(l.items[a]) - qaIndex(l.items[b]) || a - b);
+  return [...set.map((i, k) => ({ ii: i, kind: 'setting', n: k + 1 })), ...steps.map((i, k) => ({ ii: i, kind: 'step', n: k + 1, of: steps.length })), ...qa.map((i, k) => ({ ii: i, kind: 'qa', n: k + 1, of: qa.length }))];
 }
 const newLesson = title => ({ id: uid(), title: title || 'New lesson', notes: '', items: [] });
 const newItem = label => ({ id: uid(), label: label || '', imageId: null, imageName: '', recordings: [], transcription: '', notes: '' });
@@ -257,7 +285,7 @@ const SYNC_KEY = 'sb_publishable_nQ19U4aecJYcAIQbcgvMDw_4fKtrg_t'; // public by 
 const TRASH_DAYS = 7;
 const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v ?? null);
 const planBody = p => { const { updatedAt, createdAt, ...rest } = p; return canon(rest); };
-const planPrint = p => canon([p.level, p.number, p.title, p.date, p.status, p.notes, p.lessons.map(l => [l.title, l.notes, l.items.map(i => [i.label, i.kind, !!i.imageId, i.transcription, i.notes, i.recordings.map(r => r.name)])])]);
+const planPrint = p => canon([p.level, p.number, p.title, p.date, p.status, p.notes, p.lessons.map(l => [l.title, l.notes, l.items.map(i => [i.label, i.kind, i.qtype, !!i.imageId, i.transcription, i.notes, i.recordings.map(r => r.name)])])]);
 const deviceName = () => /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ? 'iPad' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'another device';
 const isNetErr = e => !navigator.onLine || /fetch|network|load failed|timed? ?out|connection/i.test((e && (e.message || e.name)) || '') || (e && e.status === 0);
 
@@ -652,6 +680,7 @@ const everywhere = () => Sync.account ? 'from all your devices' : 'from this dev
 
 /* ---------- router ---------- */
 function route() {
+  if (QA.finish) QA.finish(); // keep a recording that is still running
   Player.stop();
   const h = location.hash.replace(/^#\/?/, '');
   const [a, b, c] = h.split('/');
@@ -782,6 +811,7 @@ function enableDrag(p, v) {
   });
 }
 async function renderPlan(id) {
+  if (QA.finish) await QA.finish();
   const p = planById(id);
   const v = $('#view');
   if (!p) { v.innerHTML = `<div class="empty"><h2>Plan not found</h2><p><a href="#/">Back to plans</a></p></div>`; return; }
@@ -815,7 +845,7 @@ async function renderPlan(id) {
       <section class="panel lesson" data-li="${li}">
         <div class="lesson-head">
           <input class="lesson-title" value="${esc(l.title)}" data-ltitle="${li}" aria-label="Lesson title">
-          <span class="muted small">${isRoutineLevel(p.level) ? 'Routine · ' + l.items.filter(x => !isSetting(x)).length + ' steps' : l.items.length + ' items'}</span>
+          <span class="muted small">${isRoutineLevel(p.level) ? 'Routine · ' + l.items.filter(isStep).length + ' steps' : l.items.length + ' items'}</span>
           <a class="btn small" href="#/session/${p.id}/${li}">${ICON.play} Session</a>
           <button class="btn ghost icon" data-lup="${li}" ${li === 0 ? 'disabled' : ''} aria-label="Move lesson up">${ICON.up}</button>
           <button class="btn ghost icon" data-ldown="${li}" ${li === p.lessons.length - 1 ? 'disabled' : ''} aria-label="Move lesson down">${ICON.down}</button>
@@ -829,7 +859,8 @@ async function renderPlan(id) {
         <div class="item-grid">${st.map(o => itemCard(l.items[o.ii], li, o.ii, 'Step ' + o.n)).join('')}
           <button class="add-card" data-additem="${li}">+ Add step</button>
           <button class="add-card" data-addphotos="${li}">+ Add step photos</button>
-        </div>`; })() : `
+        </div>
+        <details class="qa" data-qa="${li}" ${QA.open.has(l.id) ? 'open' : ''}></details>`; })() : `
         <div class="item-grid">
           ${l.items.map((it, ii) => itemCard(it, li, ii, pad2(ii + 1))).join('')}
           <button class="add-card" data-additem="${li}">+ Add item</button>
@@ -905,8 +936,134 @@ async function renderPlan(id) {
     const y = scrollY; await renderPlan(id); scrollTo(0, y);
   });
   enableDrag(p, v);
+  $$('[data-qa]', v).forEach(d => QA.mount(p, +d.dataset.qa, d));
   for (const el of $$('[data-img]', v)) { if (el.dataset.img) blobUrl(el.dataset.img).then(u => { if (u) el.style.backgroundImage = `url("${u}")`; }); }
 }
+
+/* ---------- Level 2 Q&A: preparing, practicing and recording are separate activities ----------
+   Practice: 20 minutes of shuffled questions over the pictures.
+   Record: one take of 40 shuffled questions and answers (two per type), 3-4 minutes at most. */
+const QA = {
+  open: new Set(), mode: new Map(), decks: new Map(), clocks: new Map(), finish: null, lock: null,
+  PER: 2, PRACTICE: 20 * 60, REC_GOAL: 180, REC_MAX: 240,
+  shuffle() { // two of each type in random order, never the same type twice in a row
+    const pass = () => { const a = QA_TYPES.map(t => t[0]); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+    const cards = []; 
+    for (let n = 0; n < QA.PER; n++) { let a = pass(); while (cards.length && cards[cards.length - 1].t === a[0]) a = pass(); a.forEach(t => cards.push({ t, n })); }
+    return { cards, at: 0 };
+  },
+  mmss: s => Math.floor(s / 60) + ':' + pad2(Math.floor(s % 60)),
+  async awake(on) { try { if (on && navigator.wakeLock) { QA.lock = await navigator.wakeLock.request('screen'); } else if (!on && QA.lock) { const l = QA.lock; QA.lock = null; await l.release(); } } catch (e) { /* not supported */ } },
+  mount(p, li, el) {
+    const lid = p.lessons[li].id;
+    // look things up fresh each time: syncing can replace the lesson objects
+    const lesson = () => p.lessons.find(l => l.id === lid);
+    const items = () => lessonOrder(p.level, lesson()).filter(o => o.kind === 'qa').map(o => lesson().items[o.ii]).filter(x => x.qtype !== 'session');
+    const take = () => lesson().items.find(x => isQA(x) && x.qtype === 'session');
+    const byId = id => lesson() && lesson().items.find(x => x.id === id);
+    const mode = () => QA.mode.get(lid) || 'write';
+    const total = QA_TYPES.length * QA.PER;
+    const summary = () => { const r = take() ? take().recordings.length : 0; return `<strong>Q&amp;A</strong><span class="muted small">${items().filter(x => x.label).length} of ${total} written · ${r} recording${r === 1 ? '' : 's'}</span>`; };
+    const paintSum = () => { const s = $('summary', el); if (s) s.innerHTML = summary(); };
+    const fit = t => { t.style.height = 'auto'; if (t.scrollHeight) t.style.height = t.scrollHeight + 2 + 'px'; };
+    const repaint = () => { const y = scrollY; paint(); scrollTo(0, y); };
+
+    /* prepare */
+    const pair = (it, t, n) => `<div class="qa-pair ${it ? '' : 'empty'}" data-q="${it ? esc(it.id) : ''}" data-t="${t[0]}">
+        <textarea class="input" rows="1" data-f="label" placeholder="Question ${n + 1}" aria-label="${esc(t[1])} question ${n + 1}">${it ? esc(it.label) : ''}</textarea>
+        <textarea class="input" rows="1" data-f="transcription" placeholder="Answer ${n + 1}" aria-label="${esc(t[1])} answer ${n + 1}">${it ? esc(it.transcription) : ''}</textarea></div>`;
+    const writeHtml = () => `<p class="small muted">Go over the twenty types with your helper before the session, using the examples. Writing questions down is optional: Practice and Record work either way.</p>` + QA_TYPES.map(t => {
+      const mine = items().filter(x => x.qtype === t[0]); while (mine.length < QA.PER) mine.push(null);
+      return `<div class="qa-row"><div class="qa-type"><strong>${esc(t[1])}</strong><span class="small muted">${esc(t[2])}</span><span class="small muted" lang="id">${esc(t[3])}</span></div><div class="qa-fields">${mine.map((it, n) => pair(it, t, n)).join('')}</div></div>`;
+    }).join('');
+    const wire = box => $$('textarea', box).forEach(ta => {
+      const empty = () => box.classList.toggle('empty', !$$('textarea', box).some(x => x.value.trim()));
+      ta.oninput = () => { empty(); fit(ta); }; fit(ta);
+      ta.onkeydown = e => { if (e.key !== 'Enter' || e.isComposing) return; e.preventDefault(); const all = $$('.qa-pair textarea', el).filter(x => x.offsetParent), n = all[all.indexOf(ta) + 1]; if (n) n.focus(); else ta.blur(); };
+      ta.onchange = () => {
+        let it = byId(box.dataset.q); const val = ta.value.trim();
+        if (!it) { if (!val) return; it = newItem(''); it.kind = 'qa'; it.qtype = box.dataset.t; lesson().items.push(it); box.dataset.q = it.id; }
+        it[ta.dataset.f] = val;
+        if (!it.label && !it.transcription && !it.notes && !it.imageId && !it.recordings.length) { const a = lesson().items; a.splice(a.indexOf(it), 1); box.dataset.q = ''; }
+        savePlan(p); paintSum();
+      };
+    });
+
+    /* practice and record */
+    const deck = m => { const k = lid + m; if (!QA.decks.has(k)) QA.decks.set(k, QA.shuffle()); return QA.decks.get(k); };
+    const pics = () => { const o = lessonOrder(p.level, lesson()).filter(x => x.kind !== 'qa'); return o.length ? `<div class="qa-pics">${o.map(x => { const it = lesson().items[x.ii]; return `<div class="qa-pic ${it.imageId ? '' : 'text-only'}" data-qimg="${it.imageId || ''}"><span class="item-num">${x.kind === 'setting' ? 'Setting' : x.n}</span>${it.imageId ? '' : `<span class="qa-pic-text">${esc(it.label) || '—'}</span>`}</div>`; }).join('')}</div>` : '<p class="muted">Add the setting photo and steps first, so there are pictures to ask about.</p>'; };
+    const cardHtml = m => {
+      const d = deck(m), end = d.at >= d.cards.length;
+      if (end) return `<div class="qa-now"><strong>All ${total} asked</strong><span class="muted small">${m === 'record' ? 'Tap Stop to save the recording.' : 'Shuffle to go again in a new order.'}</span></div>`;
+      const c = d.cards[d.at], t = QA_TYPES.find(x => x[0] === c.t), it = items().filter(x => x.qtype === c.t && x.label)[c.n], nx = d.cards[d.at + 1];
+      return `<div class="qa-now"><span class="small muted">${d.at + 1} of ${total}${nx ? ' · next: ' + esc(QA_TYPES.find(x => x[0] === nx.t)[1].toLowerCase()) : ''}</span><strong>${esc(t[1])}</strong>${it ? `<div class="qa-q">${esc(it.label)}</div>${it.transcription ? `<details class="qa-a"><summary class="small">Show answer</summary><div>${esc(it.transcription)}</div></details>` : ''}` : `<div class="small muted">e.g. ${esc(t[2])}<br><span lang="id">${esc(t[3])}</span></div>`}</div>`;
+    };
+    const paintCard = m => {
+      $('.qa-card-body', el).innerHTML = cardHtml(m); const d = deck(m);
+      $('[data-prev]', el).disabled = d.at === 0; $('[data-next]', el).disabled = d.at >= d.cards.length;
+    };
+    const clock = () => {
+      const c = $('.qa-clock', el); if (!c || !el.isConnected) return false; const m = mode();
+      if (m === 'record') { const s = QA.finish && QA.recLid === lid ? (Date.now() - QA.recAt) / 1000 : 0; c.textContent = QA.mmss(s) + ' / 4:00'; c.classList.toggle('late', s >= QA.REC_GOAL); return !!s || !!QA.finish; }
+      const t0 = QA.clocks.get(lid), s = t0 ? Math.min(QA.PRACTICE, (Date.now() - t0) / 1000) : 0; c.textContent = QA.mmss(s) + ' / 20:00';
+      if (s >= QA.PRACTICE) { QA.clocks.delete(lid); QA.awake(false); toast('20 minutes done', 6000); const b = $('[data-timer]', el); if (b) b.textContent = 'Start'; return false; }
+      return !!t0;
+    };
+    const run = () => { clearInterval(QA.tick); if (clock()) QA.tick = setInterval(() => { if (!clock()) clearInterval(QA.tick); }, 500); };
+    const drillHtml = m => {
+      const r = m === 'record' && take() ? take().recordings : [];
+      return `<p class="small muted">${m === 'practice' ? 'Your helper asks a question of the type shown, about any picture. You point or answer briefly, then your helper gives a model answer. No recording.' : 'Your helper asks and answers each one while you record, all in one take. Keep it to 3–4 minutes.'}</p>${pics()}
+        <div class="qa-card"><div class="qa-card-body"></div><div class="row qa-controls"><button class="btn icon" data-prev aria-label="Previous question">${ICON.prev}</button><button class="btn primary" data-next>Next ${ICON.next}</button><span class="qa-clock"></span>${m === 'practice' ? `<button class="btn" data-timer aria-label="20 minute timer">${QA.clocks.has(lid) ? 'Stop' : 'Start'}</button>` : `<button class="btn rec" data-rec>${QA.finish && QA.recLid === lid ? '<span class="recording-dot"></span> Stop' : ICON.mic + ' Record'}</button>`}</div><button class="btn small ghost" data-shuffle>Shuffle</button></div>
+        ${r.length ? `<ul class="rec-list qa-takes">${r.map((x, i) => `<li><button class="play-btn" data-play="${i}" aria-label="Play recording ${i + 1}">${ICON.play}</button><span class="spacer">Recording ${i + 1}${x.secs ? ` <span class="muted small">${QA.mmss(x.secs)}</span>` : ''}</span><button class="btn ghost icon danger" data-del="${i}" aria-label="Delete recording ${i + 1}">${ICON.trash}</button></li>`).join('')}</ul>` : ''}`;
+    };
+    const wireDrill = m => {
+      paintCard(m); run();
+      $$('[data-qimg]', el).forEach(x => { if (x.dataset.qimg) blobUrl(x.dataset.qimg).then(u => { if (u) x.style.backgroundImage = `url("${u}")`; }); });
+      $('[data-prev]', el).onclick = () => { deck(m).at--; paintCard(m); };
+      $('[data-next]', el).onclick = () => { deck(m).at++; paintCard(m); };
+      $('[data-shuffle]', el).onclick = () => { if (QA.finish) { toast('Stop the recording first'); return; } QA.decks.set(lid + m, QA.shuffle()); paintCard(m); };
+      const tb = $('[data-timer]', el); if (tb) tb.onclick = () => { const on = !QA.clocks.has(lid); if (on) QA.clocks.set(lid, Date.now()); else QA.clocks.delete(lid); QA.awake(on); tb.textContent = on ? 'Stop' : 'Start'; run(); };
+      const rb = $('[data-rec]', el); if (rb) rb.onclick = record;
+      $$('[data-play]', el).forEach(b => b.onclick = () => Player.play(take().recordings[+b.dataset.play].blobId, b));
+      $$('[data-del]', el).forEach(b => b.onclick = async () => {
+        if (QA.finish) { toast('Stop the recording first'); return; }
+        if (!await confirmDialog('Delete recording?', `This recording will be removed ${everywhere()}.`, 'Delete', true)) return;
+        const it = take(); const [x] = it.recordings.splice(+b.dataset.del, 1); if (!it.recordings.length) lesson().items.splice(lesson().items.indexOf(it), 1);
+        Player.stop(); Sync.release([x.blobId], true); await savePlan(p); repaint();
+      });
+    };
+    const record = async () => {
+      if (QA.finish) { await QA.finish(); return; }
+      if (!Recorder.supported) { toast('Recording isn’t supported in this browser'); return; }
+      if (Recorder.active || QA.starting) return;
+      Player.stop(); QA.starting = true;
+      try { await Recorder.start(); } catch (e) { toast('Microphone access was blocked'); return; } finally { QA.starting = false; }
+      QA.recAt = Date.now(); QA.recLid = lid; QA.awake(true); if (deck('record').at >= total) QA.decks.set(lid + 'record', QA.shuffle());
+      QA.finish = async () => {
+        QA.finish = null; const secs = Math.round((Date.now() - QA.recAt) / 1000), free = Sync.hold();
+        try {
+          const blob = await Recorder.stop();
+          if (blob && blob.size && lesson()) {
+            let it = take(); if (!it) { it = newItem('Q&A recording'); it.kind = 'qa'; it.qtype = 'session'; lesson().items.push(it); }
+            const name = nextRecName(it, blob.type); it.recordings.push({ id: uid(), name, secs, blobId: await putBlob(blob, name) }); await savePlan(p); toast('Q&A recording saved');
+          }
+        } finally { free(); QA.awake(false); }
+        QA.decks.delete(lid + 'record');
+        if (el.isConnected && mode() === 'record') repaint(); else if (el.isConnected) paintSum();
+      };
+      if (!el.isConnected || mode() !== 'record') { await QA.finish(); return; } // moved away while the microphone was starting
+      paintCard('record'); $('[data-rec]', el).innerHTML = '<span class="recording-dot"></span> Stop'; run();
+    };
+    const paint = () => {
+      const m = mode();
+      el.innerHTML = `<summary>${summary()}</summary><div class="segmented qa-modes" role="group" aria-label="Q&amp;A activity">${[['write', 'Prepare'], ['practice', 'Practice'], ['record', 'Record']].map(([k, n]) => `<button data-mode="${k}" class="${k === m ? 'on' : ''}" aria-pressed="${k === m}">${n}</button>`).join('')}</div><div class="qa-body">${m === 'write' ? writeHtml() : drillHtml(m)}</div>`;
+      $$('[data-mode]', el).forEach(b => b.onclick = async () => { if (QA.finish) await QA.finish(); Player.stop(); QA.mode.set(lid, b.dataset.mode); repaint(); });
+      if (m === 'write') $$('.qa-pair', el).forEach(wire); else wireDrill(m);
+    };
+    el.ontoggle = e => { if (e.target !== el) return; if (el.open) { QA.open.add(lid); $$('textarea', el).forEach(fit); } else { QA.open.delete(lid); if (QA.finish) QA.finish(); } };
+    paint();
+  },
+};
 
 function textPrompt(title, value = '', placeholder = '') {
   return new Promise(resolve => {
@@ -924,28 +1081,28 @@ function editItem(p, li, ii, isNew = false) {
   const it = lesson.items[ii];
   const routine = isRoutineLevel(p.level);
   const ord = lessonOrder(p.level, lesson).find(o => o.ii === ii);
-  const heading = routine ? (isSetting(it) ? 'Setting photo' : (isNew ? 'New step · Step ' : 'Step ') + ord.n) : (isNew ? 'New item' : 'Item ' + pad2(ii + 1));
+  const heading = routine && isQA(it) ? 'Q&A · ' + esc(qaName(it)) : routine ? (isSetting(it) ? 'Setting photo' : (isNew ? 'New step · Step ' : 'Step ') + ord.n) : (isNew ? 'New item' : 'Item ' + pad2(ii + 1));
   // neighbours in the order shown on screen, within the same group
   const peers = lessonOrder(p.level, lesson).filter(o => o.kind === ord.kind).map(o => o.ii), at = peers.indexOf(ii);
   return modal(`<div class="sheet-head"><h2>${heading}</h2><button class="btn ghost icon" data-close="" aria-label="Close">${ICON.x}</button></div>
     <div class="editor-img" id="e-img">${ICON.image}</div>
     <div class="row"><button class="btn small" id="e-photo">${it.imageId ? 'Replace photo' : 'Add photo'}</button>${it.imageId ? '<button class="btn small ghost danger" id="e-rmphoto">Remove photo</button>' : ''}</div>
-    ${routine ? `<label class="row small" style="margin-top:10px"><input type="checkbox" id="e-setting" ${isSetting(it) ? 'checked' : ''}> Setting photo (not a step)</label>` : ''}
-    <label class="label" for="e-label">${routine && !isSetting(it) ? 'Step' : 'Label / prompt'}</label>
+    ${routine && !isQA(it) ? `<label class="row small" style="margin-top:10px"><input type="checkbox" id="e-setting" ${isSetting(it) ? 'checked' : ''}> Setting photo (not a step)</label>` : ''}
+    <label class="label" for="e-label">${isQA(it) ? 'Question' : routine && !isSetting(it) ? 'Step' : 'Label / prompt'}</label>
     <input class="input" style="width:100%" id="e-label" value="${esc(it.label)}" placeholder="e.g. potong bawang" ${isNew ? 'autofocus' : ''}>
     <span class="label">Recordings</span>
     <ul class="rec-list" id="e-recs"></ul>
     <div class="row"><button class="btn rec" id="e-rec">${ICON.mic} Record</button><button class="btn small" id="e-addaudio">Add audio file</button></div>
-    <label class="label" for="e-trans">Transcription</label>
+    <label class="label" for="e-trans">${isQA(it) ? 'Answer' : 'Transcription'}</label>
     <textarea class="input" id="e-trans" placeholder="What the helper said">${esc(it.transcription)}</textarea>
     <label class="label" for="e-notes">Notes</label>
     <textarea class="input" id="e-notes" placeholder="Meaning, grammar, culture notes">${esc(it.notes)}</textarea>
-    ${ord.kind === 'setting' ? '' : `<div class="row" style="margin-top:14px"><button class="btn small" id="e-insert">+ Insert ${routine ? 'step' : 'item'} after this</button></div>`}
+    ${ord.kind === 'setting' || ord.kind === 'qa' ? '' : `<div class="row" style="margin-top:14px"><button class="btn small" id="e-insert">+ Insert ${routine ? 'step' : 'item'} after this</button></div>`}
     <div class="actions">
-      <button class="btn ghost danger" id="e-del">${ICON.trash} Delete item</button>
+      <button class="btn ghost danger" id="e-del">${ICON.trash} Delete ${isQA(it) ? 'question' : 'item'}</button>
       <div class="spacer"></div>
-      <button class="btn ghost icon" id="e-up" ${at === 0 ? 'disabled' : ''} aria-label="Move earlier">${ICON.up}</button>
-      <button class="btn ghost icon" id="e-down" ${at === peers.length - 1 ? 'disabled' : ''} aria-label="Move later">${ICON.down}</button>
+      <button class="btn ghost icon ${isQA(it) ? 'hidden' : ''}" id="e-up" ${at === 0 ? 'disabled' : ''} aria-label="Move earlier">${ICON.up}</button>
+      <button class="btn ghost icon ${isQA(it) ? 'hidden' : ''}" id="e-down" ${at === peers.length - 1 ? 'disabled' : ''} aria-label="Move later">${ICON.down}</button>
       <button class="btn primary" data-close="">Done</button>
     </div>`, {
     onOpen: (sh, close) => {
@@ -1003,7 +1160,7 @@ function editItem(p, li, ii, isNew = false) {
         }
       };
       $('#e-del', sh).onclick = async () => {
-        if (!await confirmDialog('Delete item?', `Its photo and recordings will be removed ${everywhere()}.`, 'Delete', true)) return;
+        if (!await confirmDialog(isQA(it) ? 'Delete question?' : 'Delete item?', `Its photo and recordings will be removed ${everywhere()}.`, 'Delete', true)) return;
         const ids = [it.imageId, ...it.recordings.map(r => r.blobId)].filter(Boolean);
         Sync.release(ids, true); lesson.items.splice(ii, 1); await save(); close(null);
       };
@@ -1020,7 +1177,7 @@ async function renderSession(id, startLesson) {
   const p = planById(id);
   if (!p) { location.hash = '#/'; return; }
   const items = [];
-  p.lessons.forEach((l, li) => lessonOrder(p.level, l).forEach(o => items.push({ l, li, it: l.items[o.ii], ii: o.ii, o })));
+  p.lessons.forEach((l, li) => lessonOrder(p.level, l).filter(o => o.kind !== 'qa' || l.items[o.ii].recordings.length).forEach(o => items.push({ l, li, it: l.items[o.ii], ii: o.ii, o })));
   if (!items.length) { toast('This plan has no items yet'); location.hash = '#/plan/' + id; return; }
   let idx = Math.max(0, items.findIndex(x => x.li >= startLesson));
   let auto = false;
@@ -1036,13 +1193,13 @@ async function renderSession(id, startLesson) {
     wrap.innerHTML = `
       <div class="session-top">
         <button class="btn icon" id="s-exit" aria-label="Exit session">${ICON.x}</button>
-        <div class="title">Plan ${pad2(p.number)} · ${esc(l.title)} · ${o.kind === 'setting' ? 'Setting' : o.kind === 'step' ? `Step ${o.n}/${o.of}` : `${o.n}/${l.items.length}`}</div>
+        <div class="title">Plan ${pad2(p.number)} · ${esc(l.title)} · ${o.kind === 'setting' ? 'Setting' : o.kind === 'step' ? `Step ${o.n}/${o.of}` : o.kind === 'qa' ? 'Q&A ' + esc(qaName(it)) : `${o.n}/${l.items.length}`}</div>
         <button class="btn small" id="s-auto">${auto ? 'Stop auto-play' : 'Auto-play'}</button>
       </div>
       <div class="session-stage" id="s-stage">${u ? `<img src="${u}" alt="${esc(it.label)}">` : `<div class="noimg">${esc(it.label || '—')}</div>`}</div>
       <div class="session-bottom">
         <div class="session-progress"><div style="width:${((idx + 1) / items.length) * 100}%"></div></div>
-        <div class="session-label">${esc(it.label)}</div>
+        <div class="session-label">${esc(isQA(it) && !u ? it.transcription : isQA(it) && it.transcription ? it.label + ' — ' + it.transcription : it.label)}</div>
         <div class="session-controls">
           <button class="btn icon" id="s-prev" ${idx === 0 ? 'disabled' : ''} aria-label="Previous">${ICON.prev}</button>
           ${it.recordings.map((r, i) => `<button class="play-btn" data-sp="${i}" aria-label="Play ${esc(r.name)}">${ICON.play}</button>`).join('')}
@@ -1165,14 +1322,14 @@ function planToZipTree(p, lessonIdxs) {
     const l = p.lessons[li];
     const lpath = `${base}/${pad2(k + 1)} - ${safeName(l.title)}`;
     const items = lessonOrder(p.level, l).map(o => l.items[o.ii]).map((it, ii) => {
-      const ipath = `${lpath}/${pad2(ii + 1)} - ${safeName(it.label || 'item')}`;
-      const out = { label: it.label, kind: it.kind || undefined, transcription: it.transcription, notes: it.notes, image: null, recordings: [] };
+      const ipath = `${lpath}/${pad2(ii + 1)} - ${safeName(it.qtype === 'session' ? 'QA recording' : isQA(it) ? 'QA ' + qaName(it).replace(' / ', '-') + (it.label ? ' - ' + it.label : '') : it.label || 'item')}`;
+      const out = { label: it.label, kind: it.kind || undefined, qtype: it.qtype, transcription: it.transcription, notes: it.notes, image: null, recordings: [] };
       if (it.imageId) { const name = it.imageName || 'image.jpeg'; out.image = `${ipath}/${name}`; files.push({ path: out.image, blobId: it.imageId }); }
       const used = new Set();
       it.recordings.forEach(r => {
         let name = safeName(r.name || 'recording.m4a'); if (!extOf(name)) name += '.m4a';
         while (used.has(name)) name = name.replace(/(\.[^.]+)$/, '-1$1'); used.add(name);
-        files.push({ path: `${ipath}/${name}`, blobId: r.blobId }); out.recordings.push({ name: r.name, path: `${ipath}/${name}` });
+        files.push({ path: `${ipath}/${name}`, blobId: r.blobId }); out.recordings.push({ name: r.name, secs: r.secs, path: `${ipath}/${name}` });
       });
       return out;
     });
@@ -1371,9 +1528,9 @@ async function fillFromManifest(plan, mp, findBlob) {
 async function lessonFromManifest(l, findBlob) {
   const lesson = newLesson(l.title); lesson.notes = l.notes || '';
   for (const it of l.items) {
-    const item = newItem(it.label); if (it.kind) item.kind = it.kind; item.transcription = it.transcription || ''; item.notes = it.notes || '';
+    const item = newItem(it.label); if (it.kind) item.kind = it.kind; if (it.qtype) item.qtype = it.qtype; item.transcription = it.transcription || ''; item.notes = it.notes || '';
     if (it.image) { const b = findBlob(it.image); if (b) { const name = it.image.split('/').pop(); item.imageId = await putBlob(withType(b, name), name); item.imageName = name; } }
-    for (const r of it.recordings || []) { const b = findBlob(r.path); if (b) { const name = r.path.split('/').pop(); item.recordings.push({ id: uid(), name: r.name || name, blobId: await putBlob(withType(b, name), name) }); } }
+    for (const r of it.recordings || []) { const b = findBlob(r.path); if (b) { const name = r.path.split('/').pop(); item.recordings.push({ id: uid(), name: r.name || name, ...(r.secs ? { secs: r.secs } : {}), blobId: await putBlob(withType(b, name), name) }); } }
     lesson.items.push(item);
   }
   return lesson;

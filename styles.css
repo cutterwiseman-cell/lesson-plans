@@ -161,11 +161,11 @@ textarea.input, .field textarea { min-height: 70px; resize: vertical; width: 100
 .label { display: block; font-size: .8rem; color: var(--muted); margin: 14px 0 6px; }
 
 /* Session mode */
-.session { position: fixed; inset: 0; z-index: 40; background: #111; color: #f2efe8; display: grid; grid-template-rows: auto 1fr auto; }
+.session { position: fixed; inset: 0; z-index: 40; background: #111; color: #f2efe8; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
 .session-top { display: flex; align-items: center; gap: 10px; padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 10px; }
 .session-top .btn { background: rgba(255,255,255,.08); border-color: transparent; color: #f2efe8; }
 .session-top .title { flex: 1; min-width: 0; font-size: .9rem; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.session-stage { position: relative; display: grid; place-items: center; overflow: hidden; touch-action: pan-y; }
+.session-stage { position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: hidden; touch-action: pan-y; }
 .session-stage img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .session-stage .noimg { font-family: var(--serif); font-size: clamp(1.6rem, 5vw, 3rem); text-align: center; padding: 20px; }
 .session-bottom { padding: 12px 16px calc(16px + var(--safe-b)); display: grid; gap: 10px; background: linear-gradient(transparent, rgba(0,0,0,.5)); }
@@ -244,3 +244,32 @@ details.sub > summary .count { margin-left: auto; font-weight: 400; }
 .drag-ghost { position: fixed; top: 0; left: 0; z-index: 100; pointer-events: none; box-shadow: 0 12px 30px rgba(0,0,0,.35); border-radius: 11px; }
 body.is-dragging { cursor: grabbing; -webkit-user-select: none; user-select: none; }
 .editor-img svg { width: 48px; height: 48px; }
+
+/* Level 2 Q&A */
+.qa { margin-top: 18px; border-top: 1px solid var(--line); }
+.qa > summary { cursor: pointer; padding: 14px 0; min-height: 44px; }
+.qa > summary strong { font-family: var(--serif); font-size: 1.1rem; margin: 0 10px 0 4px; }
+.qa-modes { margin-bottom: 4px; }
+.qa-modes button { min-height: 38px; }
+.qa-row { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 6px 18px; padding: 14px 0; border-top: 1px solid var(--line); }
+.qa-type { display: flex; flex-direction: column; gap: 2px; }
+.qa-fields { display: grid; gap: 10px; min-width: 0; }
+.qa-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.qa-fields { align-content: start; }
+.qa .qa-pair textarea { min-height: 42px; resize: none; overflow: hidden; width: 100%; }
+.qa-q { font-size: 1.15rem; overflow-wrap: anywhere; }
+.qa-a > summary { cursor: pointer; color: var(--accent); padding: 6px 0; }
+.qa-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin: 10px 0 14px; }
+.qa-pic { position: relative; aspect-ratio: 4 / 3; border-radius: 9px; background: var(--surface-2) center/cover no-repeat; overflow: hidden; display: grid; place-items: center; }
+.qa-pic-text { font-family: var(--serif); font-size: .85rem; line-height: 1.2; text-align: center; padding: 22px 6px 4px; overflow: hidden; max-height: 100%; }
+.qa-card { position: sticky; bottom: calc(8px + var(--safe-b)); z-index: 5; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 14px; }
+.qa-now { display: flex; flex-direction: column; gap: 3px; min-height: 96px; }
+.qa-now > strong { font-family: var(--serif); font-size: 1.6rem; line-height: 1.2; }
+.qa-controls { margin-top: 12px; align-items: center; }
+.qa-clock { font-variant-numeric: tabular-nums; min-width: 88px; text-align: center; color: var(--muted); }
+.qa-card [data-shuffle] { position: absolute; top: 6px; right: 6px; }
+.qa-clock.late { color: var(--rec); font-weight: 600; }
+.qa-takes { margin-top: 14px; }
+@media (max-width: 640px) { .qa-row, .qa-pair { grid-template-columns: minmax(0, 1fr); } .qa-pair.empty [data-f=transcription] { display: none; } .qa-pics { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; } .qa-modes { display: flex; } .qa-modes button { flex: 1; padding: 7px 6px; } }
+
+@media (max-width: 640px) { .qa-card { padding: 12px; } .qa-controls { flex-wrap: nowrap; gap: 6px; margin-top: 8px; } .qa-controls .btn { padding-left: 11px; padding-right: 11px; } .qa-clock { font-size: .82rem; min-width: 0; flex: 1; white-space: nowrap; } }
