@@ -2,7 +2,8 @@
 
 Offline lesson planner for Immerse-style (BEC) language learning: levels, plans, lessons, photo/recording items, routines and culture questions.
 
-- All data is stored on each device (IndexedDB). Nothing is uploaded.
+- Plans are stored on each device first (IndexedDB) and work offline. Signing in (optional, invite-only) syncs them through Supabase; each person can only reach their own plans and media.
+- Backend: `supabase/migrations` (tables and access rules) and `supabase/functions/join` (redeems one-time invite and reset codes).
 - Import: Immerse export folder (or any Level/Plan folder), a zip of it, Culture Questions.md, or plan/lesson/backup .zip files from this app.
 - Export: one plan, one lesson, a whole level, or a full backup, as .zip. Folder layout matches the Immerse export (Level N/Plan NN/NN - lesson/NN - item/image + 01.m4a), plus lessonplan.json for notes, routines, transcriptions, dates and status.
 

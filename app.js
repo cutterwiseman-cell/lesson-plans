@@ -1,5 +1,5 @@
 /* Lesson Plans — offline lesson planner with Immerse import.
-   All data lives in this browser's IndexedDB on this device. */
+   Data lives in this browser's IndexedDB first; signing in also syncs it to a private account. */
 'use strict';
 
 const APP_ID = 'lesson-plans';
@@ -85,15 +85,18 @@ const urlCache = new Map();
 async function blobUrl(id) {
   if (!id) return null;
   if (urlCache.has(id)) return urlCache.get(id);
-  const rec = await DB.get('blobs', id);
+  const rec = await getBlobRec(id);
   if (!rec) return null;
+  if (urlCache.has(id)) return urlCache.get(id);
   const u = URL.createObjectURL(rec.blob);
   urlCache.set(id, u);
   return u;
 }
+async function getBlobRec(id) { return await DB.get('blobs', id) || await Sync.fetchBlob(id).catch(() => null); }
 async function putBlob(blob, name) {
   const id = uid();
   await DB.put('blobs', { id, blob, name: name || '', type: blob.type || MIME[extOf(name)] || '' });
+  Sync.local.add(id);
   return id;
 }
 function dropUrl(id) { const u = urlCache.get(id); if (u) { URL.revokeObjectURL(u); urlCache.delete(id); } }
@@ -107,8 +110,8 @@ async function loadAll() {
   const lv = await DB.get('meta', 'level');
   if (lv) S.level = lv.value;
 }
-const savePlan = p => { p.updatedAt = new Date().toISOString(); return DB.put('plans', p); };
-const saveMeta = (key, value) => DB.put('meta', { key, value });
+const savePlan = p => { p.updatedAt = new Date().toISOString(); return Sync.savePlan(p); };
+const saveMeta = (key, value) => key === 'culture' ? Sync.saveCulture(value) : DB.put('meta', { key, value });
 const planById = id => S.plans.find(p => p.id === id);
 const plansIn = level => S.plans.filter(p => p.level === level).sort((a, b) => a.number - b.number || numericSort(a.title || '', b.title || ''));
 const planBlobIds = p => { const ids = []; for (const l of p.lessons) for (const it of l.items) { if (it.imageId) ids.push(it.imageId); for (const r of it.recordings) ids.push(r.blobId); } return ids; };
@@ -167,6 +170,7 @@ function choiceDialog(title, body, choices) {
     <div class="actions"><button class="btn" data-close="">Cancel</button>${choices.map(([v, l, cls]) => `<button class="btn ${cls || ''}" data-close="${esc(v)}">${esc(l)}</button>`).join('')}</div>`, { narrow: true });
 }
 function pickFiles({ accept = '', multiple = false, directory = false, capture = '' } = {}) {
+  const free = Sync.hold();
   return new Promise(resolve => {
     const inp = document.createElement('input');
     inp.type = 'file';
@@ -179,7 +183,7 @@ function pickFiles({ accept = '', multiple = false, directory = false, capture =
     inp.addEventListener('change', () => { resolve([...inp.files]); inp.remove(); }, { once: true });
     inp.addEventListener('cancel', () => { resolve([]); inp.remove(); }, { once: true });
     inp.click();
-  });
+  }).finally(free);
 }
 async function saveFile(blob, filename) {
   const file = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
@@ -246,6 +250,405 @@ function nextRecName(item, type) {
   return pad2(n) + '.' + audioExtFor(type);
 }
 
+/* ---------- sync (optional account; the app always reads and writes on-device first) ---------- */
+const SYNC_URL = 'https://axusptbcmbyprsypxknq.supabase.co';
+const SYNC_KEY = 'sb_publishable_nQ19U4aecJYcAIQbcgvMDw_4fKtrg_t'; // public by design; access is enforced by database rules
+const TRASH_DAYS = 7;
+const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']' : v && typeof v === 'object' ? '{' + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}' : JSON.stringify(v ?? null);
+const planBody = p => { const { updatedAt, createdAt, ...rest } = p; return canon(rest); };
+const planPrint = p => canon([p.level, p.number, p.title, p.date, p.status, p.notes, p.lessons.map(l => [l.title, l.notes, l.items.map(i => [i.label, i.kind, !!i.imageId, i.transcription, i.notes, i.recordings.map(r => r.name)])])]);
+const deviceName = () => /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ? 'iPad' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'another device';
+const isNetErr = e => !navigator.onLine || /fetch|network|load failed|timed? ?out|connection/i.test((e && (e.message || e.name)) || '') || (e && e.status === 0);
+
+const Sync = {
+  client: null, account: null, st: new Map(), cursor: 0, trash: {}, media: 'all',
+  local: new Set(), remote: null, busy: 0, stale: false, needLogin: false, error: '', mediaErr: '', docsRunning: false, mediaRunning: false, again: false,
+  prog: null, lastSync: 0, inflight: new Map(), timer: null, failed: new Map(),
+
+  /* --- on-device bookkeeping --- */
+  async load() {
+    const meta = await DB.all('meta');
+    this.st = new Map(meta.filter(m => m.key.startsWith('sync:')).map(m => [m.key.slice(5), { rev: m.rev || 0, dirty: m.dirty || 0, deleted: !!m.deleted }]));
+    const val = k => (meta.find(m => m.key === k) || {}).value;
+    this.account = val('account') || null; this.cursor = val('cursor') || 0; this.trash = val('trash') || {}; this.media = val('media') || 'all';
+    this.local = new Set(await DB.req(DB.db.transaction('blobs').objectStore('blobs').getAllKeys()));
+    // anything saved before syncing existed counts as not yet uploaded
+    for (const p of S.plans) if (!this.st.has(p.id)) this.st.set(p.id, { rev: 0, dirty: 1, deleted: false });
+    if (meta.some(m => m.key === 'culture') && !this.st.has('culture')) this.st.set('culture', { rev: 0, dirty: 1, deleted: false });
+  },
+  row(id) { const s = this.st.get(id); return { key: 'sync:' + id, rev: s.rev, dirty: s.dirty, deleted: s.deleted }; },
+  mark(id, deleted = false) {
+    const s = this.st.get(id) || { rev: 0, dirty: 0, deleted: false };
+    s.dirty++; s.deleted = deleted; this.st.set(id, s);
+  },
+  write(fn) { // plans + bookkeeping change together or not at all
+    return new Promise((res, rej) => {
+      const t = DB.db.transaction(['plans', 'meta'], 'readwrite');
+      t.oncomplete = () => { try { localStorage.setItem('lp-stamp', String(Math.random())); } catch (e) { /* private mode */ } res(); };
+      t.onerror = t.onabort = () => rej(t.error || new Error('Could not save'));
+      fn(t.objectStore('plans'), t.objectStore('meta'));
+    });
+  },
+  async savePlan(p) { this.mark(p.id); await this.write((plans, meta) => { plans.put(p); meta.put(this.row(p.id)); }); this.soon(); },
+  async deletePlan(p) {
+    this.release(planBlobIds(p), true); this.mark(p.id, true);
+    await this.write((plans, meta) => { plans.delete(p.id); meta.put(this.row(p.id)); }); this.soon();
+  },
+  async saveCulture(c) { this.mark('culture'); await this.write((_, meta) => { meta.put({ key: 'culture', value: c }); meta.put(this.row('culture')); }); this.soon(); },
+  soon(ms = 1500) { this.paintChip(); clearTimeout(this.timer); this.timer = setTimeout(() => this.run(), ms); },
+  hold() { this.busy++; let done = false; return () => { if (!done) { done = true; setTimeout(() => { this.busy--; }, 1500); } }; },
+
+  /* --- media clean-up: only removes files no plan uses any more --- */
+  release(ids, everywhere) {
+    ids.filter(Boolean).forEach(id => { this.trash[id] = { t: Date.now(), everywhere: !!everywhere }; });
+    saveMeta('trash', this.trash); setTimeout(() => this.collect(), 3000);
+  },
+  used() { const u = new Set(); S.plans.forEach(p => planBlobIds(p).forEach(i => u.add(i))); return u; },
+  async collect(remoteOk = false) {
+    if (this.busy) return;
+    const used = this.used(); const gone = [], old = [];
+    for (const [id, x] of Object.entries(this.trash)) {
+      if (used.has(id)) { delete this.trash[id]; continue; }
+      if (this.local.has(id)) gone.push(id);
+      if (!x.everywhere || !this.account) delete this.trash[id];
+      else if (remoteOk && Date.now() - x.t > TRASH_DAYS * 864e5) old.push(id);
+    }
+    if (gone.length) { gone.forEach(id => { dropUrl(id); this.local.delete(id); }); await DB.delMany('blobs', gone); }
+    if (old.length) {
+      const { error } = await this.client.storage.from('media').remove(old.slice(0, 200).map(id => this.path(id)));
+      if (!error) old.slice(0, 200).forEach(id => { delete this.trash[id]; if (this.remote) this.remote.delete(id); });
+    }
+    await saveMeta('trash', this.trash);
+  },
+
+  /* --- connection --- */
+  async connect() {
+    if (this.client) return this.client;
+    if (!window.supabase) await new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'vendor/supabase.min.js'; s.onload = res; s.onerror = () => { s.remove(); rej(new Error('Could not load sync. Check your connection.')); }; document.head.appendChild(s); });
+    if (!this.client) this.client = window.supabase.createClient(SYNC_URL, SYNC_KEY, { auth: { storageKey: 'lp-auth', persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } });
+    return this.client;
+  },
+  path(id) { return this.account.id + '/' + id; },
+  canApply() {
+    const a = document.activeElement;
+    const typing = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !/^(checkbox|button)$/.test(a.type || '');
+    return !this.busy && !$('.overlay') && !typing && !Recorder.active && !/^#\/session/.test(location.hash);
+  },
+  async refreshFromDisk() { // another tab changed something
+    if (!this.canApply()) return false;
+    this.stale = false; await loadAll(); await this.load(); route(); return true;
+  },
+  start() {
+    window.addEventListener('online', () => this.soon(300));
+    window.addEventListener('offline', () => this.paintChip());
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.soon(200); else if (this.pending()) this.run(); });
+    window.addEventListener('storage', e => { if (e.key === 'lp-stamp') { this.stale = true; this.refreshFromDisk(); } });
+    setInterval(() => { if (document.visibilityState === 'visible') this.run(); }, 30000);
+    this.paintChip(); this.collect(); this.soon(300);
+  },
+  pending() { let n = 0; this.st.forEach(s => { if (s.dirty) n++; }); return n; },
+
+  /* --- documents: pull, then push --- */
+  async run() {
+    if (!this.account) return;
+    if (!navigator.onLine) { this.paintChip(); return; }
+    if (this.docsRunning) { this.again = true; return; }
+    this.docsRunning = true; this.paintChip();
+    try {
+      await this.connect();
+      const { data, error } = await this.client.auth.getSession();
+      if (error && isNetErr(error)) throw error;
+      if (!data.session || data.session.user.id !== this.account.id) { this.needLogin = navigator.onLine && !(error && isNetErr(error)); return; }
+      this.needLogin = false;
+      const work = async lock => {
+        if (lock === null) return; // another tab is syncing
+        if (this.stale && !await this.refreshFromDisk()) return;
+        if (await this.pull()) { await this.push(); this.error = ''; this.lastSync = Date.now(); }
+      };
+      if (navigator.locks) await navigator.locks.request('lp-docs', { ifAvailable: true }, work); else await work();
+      this.mediaRun();
+    } catch (e) { console.warn('sync', e); this.error = isNetErr(e) ? '' : (e.message || String(e)); }
+    finally {
+      this.docsRunning = false; this.paintChip();
+      if (this.again) { this.again = false; this.soon(400); }
+    }
+  },
+  async pull() {
+    for (;;) {
+      const { data, error } = await this.client.from('docs').select('id,kind,data,deleted,rev').gt('rev', this.cursor).order('rev').limit(40);
+      if (error) throw error;
+      for (const r of data) { if (!await this.apply(r)) return false; this.cursor = r.rev; }
+      if (data.length) await saveMeta('cursor', this.cursor);
+      if (data.length < 40) return true;
+    }
+  },
+  async push() {
+    for (const [id, s] of [...this.st]) {
+      if (!s.dirty) continue;
+      const mark = s.dirty; const isC = id === 'culture';
+      const plan = isC ? null : planById(id);
+      if (!isC && !s.deleted && !plan) continue; // still being imported
+      const body = s.deleted ? null : JSON.parse(JSON.stringify(isC ? S.culture : plan));
+      const { data, error } = await this.client.rpc('push_doc', { p_id: id, p_kind: isC ? 'culture' : 'plan', p_data: body, p_deleted: s.deleted, p_base: s.rev });
+      if (error) throw error;
+      if (data.ok) { s.rev = data.rev; if (s.dirty === mark) s.dirty = 0; await this.write((_, meta) => meta.put(this.row(id))); }
+      else { await this.apply(data.doc); this.again = true; }
+      this.paintChip();
+    }
+  },
+  // Returns false when the person is mid-edit; the change is then picked up on a later pass.
+  async apply(r) {
+    const s = this.st.get(r.id) || { rev: 0, dirty: 0, deleted: false };
+    if (r.rev <= s.rev) return true;
+    if (!this.canApply()) return false;
+    const puts = [], dels = [], metas = [];
+    this.st.set(r.id, s);
+    if (r.kind === 'culture') {
+      if (s.dirty) { const m = mergeCulture(S.culture, r.data); if (canon(m) === canon(r.data)) s.dirty = 0; S.culture = m; } else S.culture = r.data;
+      metas.push({ key: 'culture', value: S.culture });
+    } else {
+      const local = planById(r.id);
+      const drop = p => { S.plans = S.plans.filter(x => x !== p); dels.push(p.id); this.release(planBlobIds(p), false); };
+      if (local && s.dirty && r.deleted) { /* edited here, deleted elsewhere: keep the edited plan */ }
+      else if (r.deleted) { if (local) drop(local); s.dirty = 0; s.deleted = true; }
+      else {
+        if (local && s.dirty && planBody(local) !== planBody(r.data)) {
+          const copy = JSON.parse(JSON.stringify(local)); copy.id = uid(); copy.title = `${planTitle(local)} (copy from ${deviceName()})`;
+          S.plans.push(copy); this.mark(copy.id); puts.push(copy); metas.push(this.row(copy.id));
+          toast('A plan was changed on two devices, so both versions were kept', 6000);
+        }
+        if (local) { const before = planBlobIds(local); Object.keys(local).forEach(k => delete local[k]); Object.assign(local, r.data); const now = new Set(planBlobIds(local)); this.release(before.filter(i => !now.has(i)), false); puts.push(local); }
+        else {
+          const twin = S.plans.find(p => { const t = this.st.get(p.id); return t && t.rev === 0 && planPrint(p) === planPrint(r.data); });
+          if (twin) { drop(twin); this.st.delete(twin.id); }
+          S.plans.push(r.data); puts.push(r.data);
+        }
+        s.dirty = 0; s.deleted = false;
+      }
+    }
+    s.rev = r.rev; metas.push(this.row(r.id));
+    const saved = this.write((plans, meta) => { puts.forEach(p => plans.put(p)); dels.forEach(d => { plans.delete(d); if (!this.st.has(d)) meta.delete('sync:' + d); }); metas.forEach(m => meta.put(m)); });
+    const [page, id] = location.hash.replace(/^#\/?/, '').split('/');
+    if (page === '' || (page === 'plan' && id === r.id) || (page === 'culture' && r.kind === 'culture')) { clearTimeout(this.rt); const y = scrollY; const go = () => { if (this.canApply()) { route(); scrollTo(0, y); } }; if (page === '') this.rt = setTimeout(go, 150); else go(); }
+    await saved; return true;
+  },
+
+  /* --- photos and recordings --- */
+  async listRemote() {
+    const set = new Set();
+    for (let offset = 0; ; offset += 1000) {
+      const { data, error } = await this.client.storage.from('media').list(this.account.id, { limit: 1000, offset, sortBy: { column: 'name', order: 'asc' } });
+      if (error) throw error;
+      data.forEach(f => set.add(f.name)); if (data.length < 1000) break;
+    }
+    return set;
+  },
+  async mediaRun() {
+    if (this.mediaRunning || !this.account) return;
+    this.mediaRunning = true; const acct = this.account.id;
+    const work = async lock => {
+      if (lock === null) return;
+      const used = [...this.used()];
+      const missing = used.filter(id => !this.local.has(id));
+      if (!this.remote || missing.some(id => !this.remote.has(id))) this.remote = await this.listRemote();
+      const ok = id => (this.failed.get(id) || 0) < Date.now();
+      const jobs = [
+        ...used.filter(id => this.local.has(id) && !this.remote.has(id) && ok(id)).map(id => () => this.upload(id)),
+        ...(this.media === 'all' ? missing.filter(id => this.remote.has(id) && ok(id)).map(id => () => this.fetchBlob(id)) : []),
+      ];
+      if (jobs.length) {
+        this.mediaErr = ''; this.prog = { done: 0, total: jobs.length }; this.paintChip(); let stop = null;
+        const worker = async () => { while (jobs.length && !stop && navigator.onLine && this.account && this.account.id === acct) { try { await jobs.shift()(); } catch (e) { if (isNetErr(e)) stop = e; else this.mediaErr = e.message || String(e); } if (this.prog) this.prog.done++; this.paintChip(); } };
+        await Promise.all([worker(), worker(), worker(), worker()]);
+        if (stop) throw stop;
+      }
+      if (this.account && !this.pending()) await this.collect(true);
+    };
+    try { if (navigator.locks) await navigator.locks.request('lp-media', { ifAvailable: true }, work); else await work(); }
+    catch (e) { console.warn('media', e); if (!isNetErr(e)) this.mediaErr = e.message || String(e); }
+    finally { this.mediaRunning = false; this.prog = null; this.paintChip(); if ($('#acct-status')) this.paintAccount(); }
+  },
+  async retry(fn) { // a busy server gets a few more tries before we give up for now
+    for (let n = 0; ; n++) {
+      const r = await fn(); const code = r.error ? +(r.error.status || r.error.statusCode || (r.error.originalError || {}).status) || 0 : 0;
+      if (!r.error || n >= 3 || !(code >= 500 || code === 429)) return r;
+      await new Promise(ok => setTimeout(ok, 800 * 2 ** n + Math.random() * 400));
+    }
+  },
+  async upload(id) {
+    const rec = await DB.get('blobs', id); if (!rec) { this.local.delete(id); return; }
+    const type = rec.type || rec.blob.type || 'application/octet-stream';
+    if (rec.blob.size > 50 * 1048576) { this.failed.set(id, Infinity); throw new Error(`“${rec.name || 'A file'}” is over 50 MB, so it stays on this device only.`); }
+    const body = new Blob([await rec.blob.arrayBuffer()], { type }), path = this.path(id);
+    const { error } = await this.retry(() => this.client.storage.from('media').upload(path, body, { contentType: type, upsert: true, cacheControl: '31536000' }));
+    if (error) { if (!isNetErr(error)) this.failed.set(id, Date.now() + 6e4); throw error; }
+    this.failed.delete(id); if (this.remote) this.remote.add(id);
+  },
+  fetchBlob(id) {
+    if (!this.account) return Promise.resolve(null);
+    if (this.inflight.has(id)) return this.inflight.get(id);
+    const acct = this.account.id;
+    const job = (async () => {
+      await this.connect();
+      const { data, error } = await this.retry(() => this.client.storage.from('media').download(acct + '/' + id));
+      if (error) { if (!isNetErr(error)) this.failed.set(id, Date.now() + 6e4); throw error; }
+      if (!this.account || this.account.id !== acct) return null;
+      const rec = { id, blob: data, name: '', type: data.type || '' };
+      await DB.put('blobs', rec); this.local.add(id);
+      const u = await blobUrl(id); $$('[data-img]').forEach(el => { if (el.dataset.img === id) el.style.backgroundImage = `url("${u}")`; });
+      return rec;
+    })().finally(() => this.inflight.delete(id));
+    this.inflight.set(id, job); return job;
+  },
+
+  /* --- account --- */
+  async signIn(email, password) {
+    await this.connect();
+    const { data, error } = await this.client.auth.signInWithPassword({ email: email.trim(), password });
+    if (error) throw new Error(isNetErr(error) ? 'You’re offline. Connect to the internet to sign in.' : /invalid/i.test(error.message) ? 'That email or password isn’t right.' : error.message);
+    const { data: m, error: e2 } = await this.client.from('members').select('user_id,email,name,is_owner').eq('user_id', data.user.id).maybeSingle();
+    if (e2 || !m) { await this.forget(); throw new Error(e2 ? e2.message : 'This account hasn’t been invited.'); }
+    if (this.account && this.account.id !== m.user_id) {
+      if (!await confirmDialog('Switch accounts?', `This device holds ${esc(this.account.email)}’s plans. They’ll be removed from this device before you sign in.`, 'Remove and switch', true)) { await this.forget(); return false; }
+      await this.wipe();
+    } else if (!this.account && S.plans.length) {
+      if (!await confirmDialog('Add these plans to your account?', `The ${S.plans.length} plan${S.plans.length === 1 ? '' : 's'} on this device will upload to your private account and appear on your other devices.`, 'Add to my account')) { await this.forget(); return false; }
+    }
+    this.account = { id: m.user_id, email: m.email, name: m.name, owner: m.is_owner };
+    await saveMeta('account', this.account); this.needLogin = false; this.error = ''; this.remote = null; this.soon(50); return true;
+  },
+  async forget() { try { await this.client.auth.signOut({ scope: 'local' }); } catch (e) { /* offline */ } try { localStorage.removeItem('lp-auth'); } catch (e) { /* ignore */ } },
+  async wipe() {
+    this.account = null; urlCache.forEach(u => URL.revokeObjectURL(u)); urlCache.clear();
+    for (const s of ['plans', 'blobs', 'meta']) await DB.tx(s, 'readwrite', x => x.clear());
+    this.remote = null; this.failed.clear(); await loadAll(); await this.load();
+    try { localStorage.setItem('lp-stamp', String(Math.random())); } catch (e) { /* ignore */ }
+  },
+  unsentMedia() { return this.remote ? [...this.used()].filter(i => this.local.has(i) && !this.remote.has(i)).length : 0; },
+  unsent() { return this.pending() + this.unsentMedia(); },
+  async signOut() {
+    if (navigator.onLine && !this.needLogin) await this.run();
+    const n = this.unsent(), unsure = !this.remote;
+    if (!await confirmDialog('Sign out?', n || unsure ? `<strong>${n ? n + (n === 1 ? ' change hasn’t' : ' changes haven’t') : 'Some changes may not have'} uploaded yet and will be lost.</strong> Your plans will be removed from this device.` : 'Your plans will be removed from this device. They stay in your account and come back when you sign in.', 'Sign out', true)) return;
+    await this.forget(); await this.wipe(); this.paintChip(); location.hash = '#/account'; route();
+  },
+  status() {
+    if (!this.account) return ['Sign in', 'off'];
+    if (this.needLogin) return ['Sign in again', 'warn'];
+    const n = this.pending();
+    if (!navigator.onLine) return [n ? `Offline · ${n} waiting` : 'Offline', 'off'];
+    if (this.error) return ['Sync problem', 'warn'];
+    if (this.prog) return [`Syncing ${this.prog.done}/${this.prog.total}`, 'on'];
+    if (n) return ['Syncing…', 'on'];
+    const m = this.unsentMedia();
+    if (m) return this.mediaErr ? [`${m} file${m === 1 ? '' : 's'} not uploaded`, 'warn'] : ['Syncing…', 'on'];
+    return [this.lastSync ? 'Synced' : 'Connecting…', this.lastSync ? 'ok' : 'on'];
+  },
+  paintChip() {
+    let c = $('#sync-chip');
+    if (!c) { c = document.createElement('a'); c.id = 'sync-chip'; c.href = '#/account'; $('.topbar').appendChild(c); }
+    const [t, k] = this.status(); if (c.textContent !== t) c.textContent = t; c.className = 'sync-' + k;
+    if ($('#acct-status')) this.paintAccount();
+  },
+  paintAccount() {
+    const el = $('#acct-status'); if (!el) return;
+    const used = this.used(); let have = 0; used.forEach(i => { if (this.local.has(i)) have++; });
+    el.innerHTML = `<strong>${esc(this.status()[0])}</strong>${this.error || (this.unsentMedia() && this.mediaErr) ? `<br>${esc(this.error || this.mediaErr)}` : ''}<br><span class="muted">${S.plans.length} plans · ${have} of ${used.size} photos and recordings on this device</span>`;
+  },
+};
+function mergeCulture(local, remote) {
+  const norm = s => (s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const out = JSON.parse(JSON.stringify(remote));
+  for (const s of local.sections) {
+    let os = out.sections.find(x => norm(x.title) === norm(s.title)); if (!os) { os = { title: s.title, subs: [] }; out.sections.push(os); }
+    for (const su of s.subs) {
+      let ou = os.subs.find(x => norm(x.title) === norm(su.title)); if (!ou) { ou = { title: su.title, questions: [] }; os.subs.push(ou); }
+      for (const q of su.questions) {
+        const oq = ou.questions.find(x => norm(x.q) === norm(q.q));
+        if (!oq) ou.questions.push({ ...q });
+        else if (q.a.trim() && !oq.a.includes(q.a)) oq.a = !oq.a.trim() || q.a.includes(oq.a) ? q.a : oq.a + '\n\n' + q.a;
+      }
+    }
+  }
+  return out;
+}
+
+/* ---------- account screens ---------- */
+async function shareLink(title, note, url, code) {
+  await modal(`<div class="sheet-head"><h2>${esc(title)}</h2><button class="btn ghost icon" data-close="" aria-label="Close">${ICON.x}</button></div>
+    <p class="muted">${esc(note)}</p><input class="input" style="width:100%" readonly value="${esc(url)}" id="sl-url" aria-label="Link">
+    <p class="small muted">Code: <strong>${esc(code)}</strong></p>
+    <div class="actions"><button class="btn primary" id="sl-go">${navigator.share ? 'Share link' : 'Copy link'}</button></div>`, { narrow: true, onOpen: sh => {
+    $('#sl-go', sh).onclick = async () => { try { if (navigator.share) await navigator.share({ url }); else { await navigator.clipboard.writeText(url); toast('Link copied'); } } catch (e) { if (e.name !== 'AbortError') $('#sl-url', sh).select(); } };
+  } });
+}
+const joinUrl = code => location.origin + location.pathname + '#/join/' + code;
+function formBusy(f, on) { $$('button', f).forEach(b => { b.disabled = on; }); }
+function renderAccount(code) {
+  const v = $('#view'); const a = Sync.account;
+  if (code !== undefined) return renderJoin(code);
+  if (!a || Sync.needLogin) {
+    v.innerHTML = `<div class="page-head"><div><h1>Sign in</h1><div class="muted small">Your plans, photos and recordings stay private to you and sync across your devices. The app still works offline.</div></div></div>
+      <form class="panel acct-form" id="si"><label class="label" for="si-e">Email</label><input class="input" id="si-e" type="email" autocomplete="username" required value="${esc(a ? a.email : '')}">
+      <label class="label" for="si-p">Password</label><input class="input" id="si-p" type="password" autocomplete="current-password" required>
+      <p class="form-err" id="si-err" role="alert"></p><div class="row"><button class="btn primary" type="submit">Sign in</button><a class="btn ghost" href="#/join">I have an invite code</a></div>
+      <p class="small muted">Forgot your password? Ask the person who invited you for a reset link.</p></form>`;
+    $('#si', v).onsubmit = async e => {
+      e.preventDefault(); const f = e.target; $('#si-err').textContent = ''; formBusy(f, true); if (document.activeElement) document.activeElement.blur();
+      try { if (await Sync.signIn($('#si-e').value, $('#si-p').value)) { toast('Signed in'); location.hash = '#/'; return; } } catch (err) { if ($('#si-err')) $('#si-err').textContent = err.message; }
+      formBusy(f, false);
+    };
+    return;
+  }
+  v.innerHTML = `<div class="page-head"><div><h1>Account</h1><div class="muted small">${esc(a.name ? a.name + ' · ' : '')}${esc(a.email)}</div></div></div>
+    <div class="data-grid"><section class="panel"><div class="panel-head"><h2>Sync</h2></div><p class="small" id="acct-status"></p>
+      <label class="row small" style="margin:12px 0"><input type="checkbox" id="ac-all" ${Sync.media === 'all' ? 'checked' : ''}> Keep every photo and recording on this device for offline use</label>
+      <div class="row"><button class="btn" id="ac-sync">Sync now</button><button class="btn ghost danger" id="ac-out">Sign out</button></div></section>
+    <section class="panel"><div class="panel-head"><h2>Change password</h2></div><form id="ac-pw"><input type="email" autocomplete="username" value="${esc(a.email)}" hidden><label class="label" for="ac-new">New password (8 or more characters)</label><input class="input" style="width:100%" id="ac-new" type="password" minlength="8" maxlength="72" autocomplete="new-password" required><p class="form-err" id="ac-err" role="alert"></p><button class="btn" type="submit">Change password</button></form></section>
+    ${a.owner ? `<section class="panel"><div class="panel-head"><h2>People</h2></div><p class="small muted">Each person gets their own private plans. Only you can invite people.</p><ul class="export-list" id="ac-people"><li class="muted small">Loading…</li></ul><button class="btn primary" id="ac-invite" style="margin-top:12px">Invite someone</button></section>` : ''}</div>`;
+  Sync.paintAccount();
+  $('#ac-all').onchange = async e => { Sync.media = e.target.checked ? 'all' : 'open'; await saveMeta('media', Sync.media); Sync.run(); };
+  $('#ac-sync').onclick = () => { Sync.error = Sync.mediaErr = ''; Sync.failed.clear(); Sync.remote = null; Sync.run(); };
+  $('#ac-out').onclick = () => Sync.signOut();
+  $('#ac-pw').onsubmit = async e => {
+    e.preventDefault(); const f = e.target; formBusy(f, true); $('#ac-err').textContent = '';
+    try { await Sync.connect(); const { error } = await Sync.client.auth.updateUser({ password: $('#ac-new').value }); if (error) throw error; f.reset(); toast('Password changed'); } catch (err) { $('#ac-err').textContent = err.message; }
+    formBusy(f, false);
+  };
+  if (!a.owner) return;
+  const invite = async (kind, label, target) => { await Sync.connect(); const { data, error } = await Sync.client.rpc('create_invite', { p_kind: kind, p_label: label, p_target: target || null }); if (error) throw error; return data; };
+  $('#ac-invite').onclick = async () => { try { const c = await invite('join', ''); await shareLink('Invite link', 'Send this to one person. It works once and expires in 14 days.', joinUrl(c), c); } catch (e) { toast(isNetErr(e) ? 'Connect to the internet to invite someone' : e.message); } };
+  (async () => {
+    const ul = $('#ac-people');
+    try {
+      await Sync.connect(); const { data, error } = await Sync.client.rpc('list_people'); if (error) throw error;
+      ul.innerHTML = data.map(p => `<li><span>${esc(p.name || p.email)}${p.name ? `<br><span class="muted small">${esc(p.email)}</span>` : ''}</span>${p.is_owner ? '<span class="chip">Owner</span>' : `<button class="btn small" data-reset="${esc(p.user_id)}">Reset password</button>`}</li>`).join('');
+      $$('[data-reset]', ul).forEach(b => b.onclick = async () => { try { const c = await invite('reset', '', b.dataset.reset); await shareLink('Password reset link', 'Send this only to that person. It works once and expires in 2 days.', joinUrl(c), c); } catch (e) { toast(e.message); } });
+    } catch (e) { ul.innerHTML = `<li class="muted small">${isNetErr(e) ? 'Connect to the internet to see people' : esc(e.message)}</li>`; }
+  })();
+}
+function renderJoin(code) {
+  const v = $('#view');
+  v.innerHTML = `<div class="page-head"><div><h1>Set up your account</h1><div class="muted small">Use the invite or reset link you were sent. You choose your own password.</div></div></div>
+    <form class="panel acct-form" id="jn"><label class="label" for="jn-c">Code</label><input class="input" id="jn-c" required autocapitalize="characters" autocomplete="off" value="${esc(code || '')}">
+    <label class="label" for="jn-n">Name (not needed for a reset)</label><input class="input" id="jn-n" autocomplete="name" maxlength="80">
+    <label class="label" for="jn-e">Email (not needed for a reset)</label><input class="input" id="jn-e" type="email" autocomplete="username">
+    <label class="label" for="jn-p">Password (8 or more characters)</label><input class="input" id="jn-p" type="password" minlength="8" maxlength="72" autocomplete="new-password" required>
+    <p class="form-err" id="jn-err" role="alert"></p><div class="row"><button class="btn primary" type="submit">Continue</button><a class="btn ghost" href="#/account">Sign in instead</a></div></form>`;
+  $('#jn').onsubmit = async e => {
+    e.preventDefault(); const f = e.target; const err = $('#jn-err'); err.textContent = ''; formBusy(f, true); if (document.activeElement) document.activeElement.blur();
+    const password = $('#jn-p').value;
+    try {
+      let r; try { r = await fetch(SYNC_URL + '/functions/v1/join', { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: SYNC_KEY }, body: JSON.stringify({ code: $('#jn-c').value, name: $('#jn-n').value, email: $('#jn-e').value, password }) }); } catch (x) { throw new Error('Connect to the internet to set up your account.'); }
+      const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || 'Something went wrong. Try again.');
+      if (await Sync.signIn(d.email, password)) { toast('You’re signed in'); location.hash = '#/'; } else location.hash = '#/account';
+      return;
+    } catch (x) { err.textContent = x.message; }
+    formBusy(f, false);
+  };
+}
+const everywhere = () => Sync.account ? 'from all your devices' : 'from this device';
+
 /* ---------- router ---------- */
 function route() {
   Player.stop();
@@ -257,6 +660,8 @@ function route() {
   if (a === 'session' && b) return renderSession(b, parseInt(c || '0', 10));
   if (a === 'culture') return renderCulture();
   if (a === 'data') return renderData();
+  if (a === 'account') return renderAccount();
+  if (a === 'join') return renderAccount(b || '');
   return renderHome();
 }
 window.addEventListener('hashchange', route);
@@ -377,10 +782,8 @@ async function renderPlan(id) {
   $('#p-num', v).onchange = e => { const n = parseInt(e.target.value, 10); if (n > 0) { p.number = n; save(); } };
   $('#p-level', v).onchange = e => { p.level = +e.target.value; S.level = p.level; save().then(() => renderPlan(id)); };
   $('#p-delete', v).onclick = async () => {
-    if (!await confirmDialog('Delete this plan?', `Level ${p.level} · Plan ${pad2(p.number)} and all its photos and recordings will be removed from this device. Export it first if you want a copy.`, 'Delete', true)) return;
-    const ids = planBlobIds(p); ids.forEach(dropUrl);
-    await DB.delMany('blobs', ids); await DB.del('plans', p.id);
-    S.plans = S.plans.filter(x => x.id !== p.id); toast('Plan deleted'); location.hash = '#/';
+    if (!await confirmDialog('Delete this plan?', `Level ${p.level} · Plan ${pad2(p.number)} and all its photos and recordings will be removed ${everywhere()}. Export it first if you want a copy.`, 'Delete', true)) return;
+    S.plans = S.plans.filter(x => x.id !== p.id); await Sync.deletePlan(p); toast('Plan deleted'); location.hash = '#/';
   };
   $('#p-export', v).onclick = () => exportPlan(p);
 
@@ -394,7 +797,7 @@ async function renderPlan(id) {
     const l = p.lessons[+b.dataset.ldel];
     if (!await confirmDialog('Delete lesson?', `“${esc(l.title)}” and its ${l.items.length} items will be removed.`, 'Delete', true)) return;
     const ids = []; l.items.forEach(it => { if (it.imageId) ids.push(it.imageId); it.recordings.forEach(r => ids.push(r.blobId)); });
-    await DB.delMany('blobs', ids); p.lessons.splice(+b.dataset.ldel, 1); await save(); renderPlan(id);
+    Sync.release(ids, true); p.lessons.splice(+b.dataset.ldel, 1); await save(); renderPlan(id);
   });
   $('#add-lesson', v).onclick = async () => {
     const t = isRoutineLevel(p.level) ? await textPrompt('New routine', '', 'e.g. Making luluta') : await textPrompt('New lesson', '', 'e.g. Market vocabulary');
@@ -484,8 +887,8 @@ function editItem(p, li, ii, isNew = false) {
         $$('[data-rname]', ul).forEach(inp => inp.onchange = () => { it.recordings[+inp.dataset.rname].name = inp.value.trim() || it.recordings[+inp.dataset.rname].name; save(); });
         $$('[data-rup]', ul).forEach(b => b.onclick = () => { const i = +b.dataset.rup; [it.recordings[i - 1], it.recordings[i]] = [it.recordings[i], it.recordings[i - 1]]; save(); paintRecs(); });
         $$('[data-rdel]', ul).forEach(b => b.onclick = async () => {
-          if (!await confirmDialog('Delete recording?', 'This recording will be removed from this device.', 'Delete', true)) return;
-          const [r] = it.recordings.splice(+b.dataset.rdel, 1); Player.stop(); dropUrl(r.blobId); await DB.del('blobs', r.blobId); await save(); paintRecs();
+          if (!await confirmDialog('Delete recording?', `This recording will be removed ${everywhere()}.`, 'Delete', true)) return;
+          const [r] = it.recordings.splice(+b.dataset.rdel, 1); Player.stop(); Sync.release([r.blobId], true); await save(); paintRecs();
         });
       };
       paintImg(); paintRecs();
@@ -496,13 +899,13 @@ function editItem(p, li, ii, isNew = false) {
       $('#e-notes', sh).onchange = e => { it.notes = e.target.value; save(); };
       $('#e-photo', sh).onclick = async () => {
         const [f] = await pickFiles({ accept: 'image/*' }); if (!f) return;
-        if (it.imageId) { dropUrl(it.imageId); await DB.del('blobs', it.imageId); }
+        if (it.imageId) Sync.release([it.imageId], true);
         it.imageId = await putBlob(f, f.name); it.imageName = 'image.' + (extOf(f.name) || 'jpeg');
         if (!it.label) { it.label = f.name.replace(/\.[^.]+$/, ''); $('#e-label', sh).value = it.label; }
         await save(); paintImg(); $('#e-photo', sh).textContent = 'Replace photo';
       };
       const rm = $('#e-rmphoto', sh);
-      if (rm) rm.onclick = async () => { dropUrl(it.imageId); await DB.del('blobs', it.imageId); it.imageId = null; it.imageName = ''; await save(); paintImg(); rm.remove(); };
+      if (rm) rm.onclick = async () => { Sync.release([it.imageId], true); it.imageId = null; it.imageName = ''; await save(); paintImg(); rm.remove(); };
       $('#e-addaudio', sh).onclick = async () => {
         const files = await pickFiles({ accept: 'audio/*,.m4a,.mp3,.wav,.aac', multiple: true });
         for (const f of files) it.recordings.push({ id: uid(), name: f.name, blobId: await putBlob(f, f.name) });
@@ -520,9 +923,9 @@ function editItem(p, li, ii, isNew = false) {
         }
       };
       $('#e-del', sh).onclick = async () => {
-        if (!await confirmDialog('Delete item?', 'Its photo and recordings will be removed from this device.', 'Delete', true)) return;
+        if (!await confirmDialog('Delete item?', `Its photo and recordings will be removed ${everywhere()}.`, 'Delete', true)) return;
         const ids = [it.imageId, ...it.recordings.map(r => r.blobId)].filter(Boolean);
-        await DB.delMany('blobs', ids); lesson.items.splice(ii, 1); await save(); close(null);
+        Sync.release(ids, true); lesson.items.splice(ii, 1); await save(); close(null);
       };
       const mv = async d => { const j = ii + d; [lesson.items[ii], lesson.items[j]] = [lesson.items[j], lesson.items[ii]]; await save(); close(null); };
       $('#e-up', sh).onclick = () => mv(-1);
@@ -700,12 +1103,13 @@ function planToZipTree(p, lessonIdxs) {
 async function buildZip(manifest, files, onProgress) {
   const zip = new JSZip();
   zip.file('lessonplan.json', JSON.stringify(manifest, null, 2));
-  let i = 0;
+  let i = 0, missing = 0;
   for (const f of files) {
-    const rec = await DB.get('blobs', f.blobId);
+    const rec = await getBlobRec(f.blobId); if (!rec) missing++;
     if (rec) zip.file(f.path, rec.blob, { binary: true, compression: 'STORE' });
     if (onProgress) onProgress(++i / files.length);
   }
+  if (missing) setTimeout(() => toast(`${missing} photo${missing === 1 ? ' or recording isn’t' : 's or recordings aren’t'} on this device yet, so the file is missing them`, 7000), 600);
   return zip.generateAsync({ type: 'blob', mimeType: 'application/zip', compression: 'STORE' });
 }
 async function exportPlan(p) {
@@ -808,7 +1212,8 @@ function parseImmerse(entries) {
   return { plans: out, culture, skipped };
 }
 
-async function runImport(entries, ui = {}) {
+async function runImport(entries, ui = {}) { const free = Sync.hold(); try { return await runImportInner(entries, ui); } finally { free(); } }
+async function runImportInner(entries, ui = {}) {
   const progress = ui.progress || (() => {});
   // Our own format?
   const man = entries.find(e => /(^|\/)lessonplan\.json$/.test(e.path));
@@ -856,8 +1261,7 @@ async function runImport(entries, ui = {}) {
     if (x.source.type === 'immerse') await fillFromImmerse(plan, x.source.ip);
     else await fillFromManifest(plan, x.source.mp, findBlob);
     if (existing && mode === 'replace') {
-      const ids = planBlobIds(existing); ids.forEach(dropUrl); await DB.delMany('blobs', ids); await DB.del('plans', existing.id);
-      S.plans = S.plans.filter(p => p.id !== existing.id);
+      S.plans = S.plans.filter(p => p.id !== existing.id); await Sync.deletePlan(existing);
     }
     await savePlan(plan); S.plans.push(plan); created++;
     progress(++done / total, `Imported Level ${plan.level} · Plan ${pad2(plan.number)}`);
@@ -901,6 +1305,7 @@ async function importLessonManifest(plan, manifest, findBlob) {
   return { created: 0, lessons: lessons.length };
 }
 async function importLessonFileInto(plan, file) {
+  const free = Sync.hold();
   try {
     const entries = await entriesFromZip(file);
     const man = entries.find(e => /(^|\/)lessonplan\.json$/.test(e.path));
@@ -914,7 +1319,7 @@ async function importLessonFileInto(plan, file) {
       await savePlan(plan); toast('Lessons added');
     }
     renderPlan(plan.id);
-  } catch (e) { console.error(e); toast('Couldn’t read that file'); }
+  } catch (e) { console.error(e); toast('Couldn’t read that file'); } finally { free(); }
 }
 
 /* ---------- Data page ---------- */
@@ -923,7 +1328,7 @@ async function renderData() {
   const est = navigator.storage && navigator.storage.estimate ? await navigator.storage.estimate().catch(() => null) : null;
   const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted().catch(() => false) : false;
   const dirSupported = 'webkitdirectory' in document.createElement('input') && !/iPhone|iPad|iPod/.test(navigator.userAgent) && !(navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  v.innerHTML = `<div class="page-head"><div><h1>Import / Export</h1><div class="muted small">Everything is stored on this device only. Move plans between your Mac, iPad and iPhone with plan files (AirDrop, Files or iCloud Drive).</div></div></div>
+  v.innerHTML = `<div class="page-head"><div><h1>Import / Export</h1><div class="muted small">${Sync.account ? 'Your plans sync automatically. Use plan files for backups or to give someone a copy.' : 'Everything is stored on this device only. Sign in to sync your devices, or move plans with plan files.'}</div></div></div>
   <div class="data-grid">
     <section class="panel">
       <div class="panel-head"><h2>Import</h2></div>
@@ -959,7 +1364,7 @@ async function renderData() {
       ${est ? `<p class="small muted">Using ${fmtBytes(est.usage || 0)}${est.quota ? ` of about ${fmtBytes(est.quota)} available` : ''}.</p>` : ''}
       <p class="small muted">${persisted ? 'Storage is marked persistent, so the browser won’t clear it to save space.' : 'Add this app to your Home Screen (iPhone/iPad) or Dock (Mac) so the browser keeps its data.'}</p>
       ${persisted ? '' : '<button class="btn small" id="persist">Ask to keep data</button>'}
-      <div style="margin-top:14px"><button class="btn small ghost danger" id="wipe">Erase all data on this device</button></div>
+      ${Sync.account ? '' : '<div style="margin-top:14px"><button class="btn small ghost danger" id="wipe">Erase all data on this device</button></div>'}
     </section>
   </div>`;
 
@@ -995,11 +1400,11 @@ async function renderData() {
   $('#ex-level-all', v).onclick = () => { const l = +$('#ex-level', v).value; const ps = plansIn(l); if (!ps.length) return toast('No plans in this level'); withProg(pr => exportMany(ps, `Level ${l} plans.zip`, pr)); };
   $('#ex-all', v).onclick = () => { if (!S.plans.length) return toast('Nothing to export yet'); withProg(pr => exportMany(S.plans.slice().sort((a, b) => a.level - b.level || a.number - b.number), `Lesson Plans backup ${today()}.zip`, pr)); };
   const ps = $('#persist', v); if (ps) ps.onclick = async () => { const ok = navigator.storage && navigator.storage.persist ? await navigator.storage.persist() : false; toast(ok ? 'Data will be kept' : 'The browser didn’t allow it yet — add the app to your Home Screen'); renderData(); };
-  $('#wipe', v).onclick = async () => {
+  if ($('#wipe', v)) $('#wipe', v).onclick = async () => {
     if (!await confirmDialog('Erase everything?', 'All plans, photos, recordings and culture answers on this device will be deleted. Other devices aren’t affected.', 'Erase', true)) return;
     await DB.tx('plans', 'readwrite', s => s.clear()); await DB.tx('blobs', 'readwrite', s => s.clear()); await DB.tx('meta', 'readwrite', s => s.clear());
     urlCache.forEach(u => URL.revokeObjectURL(u)); urlCache.clear();
-    await loadAll(); toast('All data erased'); renderData();
+    await loadAll(); await Sync.load(); toast('All data erased'); renderData();
   };
 }
 
@@ -1008,6 +1413,7 @@ async function renderData() {
   try {
     await DB.open();
     await loadAll();
+    await Sync.load();
   } catch (e) {
     $('#view').innerHTML = `<div class="empty"><h2>Storage isn’t available</h2><p>This browser blocked on-device storage (${esc(e.message || e)}). Open the app directly in Safari or Chrome rather than inside another app.</p></div>`;
     return;
@@ -1015,4 +1421,5 @@ async function renderData() {
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   route();
+  Sync.start();
 })();

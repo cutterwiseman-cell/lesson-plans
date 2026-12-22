@@ -219,3 +219,18 @@ details.sub > summary .count { margin-left: auto; font-weight: 400; }
 .export-list { overflow-x: hidden; }
 .sub-label { font-size: .78rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 12px 0 8px; }
 .lesson-head + .sub-label { margin-top: 0; }
+
+/* Sync */
+#sync-chip { margin-left: auto; flex: none; font-size: .82rem; padding: 6px 12px; border-radius: 999px; text-decoration: none; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+#sync-chip.sync-ok { color: var(--done); }
+#sync-chip.sync-on { color: var(--accent); }
+#sync-chip.sync-warn { background: var(--rec-soft); color: var(--rec); }
+.acct-form { max-width: 440px; }
+.acct-form .input { width: 100%; }
+.acct-form .row { margin-top: 4px; }
+.form-err { color: var(--rec); min-height: 1.3em; margin: 10px 0 6px; font-size: .9rem; }
+@media (max-width: 600px) { #sync-chip { position: absolute; right: 14px; top: calc(env(safe-area-inset-top, 0px) + 8px); } }
+#ac-people .chip { flex: none; width: auto; }
+#ac-people li > span:first-child { flex: 1; min-width: 0; }
+.panel label.row { flex-wrap: nowrap; align-items: flex-start; }
+.panel label.row input { flex: none; margin-top: 3px; }
