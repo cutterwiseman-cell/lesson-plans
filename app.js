@@ -1234,10 +1234,12 @@ async function renderSession(id, startLesson, startAll) {
         <div class="session-progress"><div style="width:${((idx + 1) / items.length) * 100}%"></div></div>
         <div class="session-label">${steps ? 'All steps' : esc(isQA(it) && !u ? it.transcription : isQA(it) && it.transcription ? it.label + ' — ' + it.transcription : it.label)}</div>
         <div class="session-controls">
-          <button class="btn icon" id="s-prev" ${idx === 0 ? 'disabled' : ''} aria-label="Previous">${ICON.prev}</button>
-          ${it.recordings.map((r, i) => `<button class="play-btn" data-sp="${i}" aria-label="Play ${esc(r.name)}">${ICON.play}</button>${steps ? `<button class="btn icon s-del" data-sdel="${i}" aria-label="Delete ${esc(r.name)}">${ICON.trash}</button>` : ''}`).join('')}
+          <button class="btn icon s-nav" id="s-prev" ${idx === 0 ? 'disabled' : ''} aria-label="Previous">${ICON.prev}</button>
+          <div class="session-mid">
+          ${it.recordings.map((r, i) => `<span class="s-take"><button class="play-btn" data-sp="${i}" aria-label="Play ${esc(r.name)}">${ICON.play}</button>${steps ? `<button class="btn icon s-del" data-sdel="${i}" aria-label="Delete ${esc(r.name)}">${ICON.trash}</button>` : ''}</span>`).join('')}
           <button class="btn rec" id="s-rec">${Recorder.active ? '<span class="recording-dot"></span> Stop' : ICON.mic + ' Record'}</button>
-          <button class="btn icon" id="s-next" ${idx === items.length - 1 ? 'disabled' : ''} aria-label="Next">${ICON.next}</button>
+          </div>
+          <button class="btn icon s-nav" id="s-next" ${idx === items.length - 1 ? 'disabled' : ''} aria-label="Next">${ICON.next}</button>
         </div>
       </div>`;
     if (steps) mosaic($('#s-stage', wrap), steps);

@@ -283,3 +283,13 @@ body.is-dragging { cursor: grabbing; -webkit-user-select: none; user-select: non
 .mosaic .item-num { font-size: .85rem; z-index: 1; background: rgba(0,0,0,.7); }
 .mosaic-text { font-family: var(--serif); font-size: clamp(.8rem, 1.6vw, 1.3rem); line-height: 1.25; text-align: center; padding: 24px 8px 8px; overflow: hidden; max-height: 100%; }
 .session-controls .s-del { margin-left: -6px; background: transparent; opacity: .7; }
+
+/* big previous / next at the screen edges, recordings between them */
+.session-controls { flex-wrap: nowrap; justify-content: space-between; align-items: flex-end; }
+.session-mid { min-height: 76px; }
+.s-take { display: inline-flex; align-items: center; gap: 10px; }
+.session-mid { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; }
+.session-controls .s-nav { flex: none; width: 128px; height: 80px; border-radius: 18px; background: rgba(255,255,255,.18); }
+.session-controls .s-nav svg { width: 44px; height: 44px; }
+.session-controls .s-nav:disabled { opacity: .3; }
+@media (max-width: 640px) { .session-controls .s-nav { width: 76px; height: 76px; } .session-controls .s-nav svg { width: 38px; height: 38px; } }
