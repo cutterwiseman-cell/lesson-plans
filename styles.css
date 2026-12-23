@@ -273,3 +273,13 @@ body.is-dragging { cursor: grabbing; -webkit-user-select: none; user-select: non
 @media (max-width: 640px) { .qa-row, .qa-pair { grid-template-columns: minmax(0, 1fr); } .qa-pair.empty [data-f=transcription] { display: none; } .qa-pics { grid-template-columns: repeat(auto-fill, minmax(78px, 1fr)); gap: 6px; } .qa-modes { display: flex; } .qa-modes button { flex: 1; padding: 7px 6px; } }
 
 @media (max-width: 640px) { .qa-card { padding: 12px; } .qa-controls { flex-wrap: nowrap; gap: 6px; margin-top: 8px; } .qa-controls .btn { padding-left: 11px; padding-right: 11px; } .qa-clock { font-size: .82rem; min-width: 0; flex: 1; white-space: nowrap; } }
+
+/* last slide of a routine: all the steps together */
+.all-link { margin-top: 12px; }
+.mosaic { width: 100%; height: 100%; padding: 0; display: grid; gap: 8px; align-content: center; overflow-y: auto; }
+.session-stage:has(.mosaic) { padding: 0 14px; }
+.mosaic figure { position: relative; margin: 0; min-width: 0; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; background: rgba(255,255,255,.05); border-radius: 10px; overflow: hidden; }
+.mosaic img { width: 100%; height: 100%; object-fit: contain; }
+.mosaic .item-num { font-size: .85rem; z-index: 1; background: rgba(0,0,0,.7); }
+.mosaic-text { font-family: var(--serif); font-size: clamp(.8rem, 1.6vw, 1.3rem); line-height: 1.25; text-align: center; padding: 24px 8px 8px; overflow: hidden; max-height: 100%; }
+.session-controls .s-del { margin-left: -6px; background: transparent; opacity: .7; }

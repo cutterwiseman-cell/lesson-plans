@@ -156,6 +156,7 @@ const QA_TYPES = [
 ];
 const isQA = it => it.kind === 'qa';
 const qaIndex = it => { const i = QA_TYPES.findIndex(t => t[0] === it.qtype); return i < 0 ? QA_TYPES.length : i; };
+const isStory = it => isQA(it) && it.qtype === 'story'; // recordings made over all the step photos together
 const qaName = it => it.qtype === 'session' ? 'recording' : (QA_TYPES[qaIndex(it)] || [0, 'Question'])[1];
 const isStep = it => !isQA(it) && !isSetting(it);
 const isSetting = it => it.kind === 'setting' || (it.kind !== 'step' && it.kind !== 'qa' && /^setting\s*photo/i.test(it.label || ''));
@@ -683,13 +684,14 @@ const everywhere = () => Sync.account ? 'from all your devices' : 'from this dev
 /* ---------- router ---------- */
 function route() {
   if (QA.finish) QA.finish(); // keep a recording that is still running
+  if (sessionFinish) sessionFinish();
   Player.stop();
   const h = location.hash.replace(/^#\/?/, '');
-  const [a, b, c] = h.split('/');
+  const [a, b, c, d] = h.split('/');
   $$('.topnav a').forEach(x => x.classList.toggle('active', x.dataset.nav === (a === 'plan' || a === '' || a === 'session' ? 'plans' : a)));
   const v = $('#view');
   if (a === 'plan' && b) return renderPlan(b);
-  if (a === 'session' && b) return renderSession(b, parseInt(c || '0', 10));
+  if (a === 'session' && b) return renderSession(b, parseInt(c || '0', 10), d === 'all');
   if (a === 'culture') return renderCulture();
   if (a === 'data') return renderData();
   if (a === 'account') return renderAccount();
@@ -862,6 +864,7 @@ async function renderPlan(id) {
           <button class="add-card" data-additem="${li}">+ Add step</button>
           <button class="add-card" data-addphotos="${li}">+ Add step photos</button>
         </div>
+        ${st.length ? `<a class="btn small all-link" href="#/session/${p.id}/${li}/all">${ICON.mic} All steps together${(n => n ? ` <span class="muted">${n} recording${n === 1 ? '' : 's'}</span>` : '')((l.items.find(isStory) || { recordings: [] }).recordings.length)}</a>` : ''}
         <details class="qa" data-qa="${li}" ${QA.open.has(l.id) ? 'open' : ''}></details>`; })() : `
         <div class="item-grid">
           ${l.items.map((it, ii) => itemCard(it, li, ii, pad2(ii + 1))).join('')}
@@ -960,7 +963,7 @@ const QA = {
     const lid = p.lessons[li].id;
     // look things up fresh each time: syncing can replace the lesson objects
     const lesson = () => p.lessons.find(l => l.id === lid);
-    const items = () => lessonOrder(p.level, lesson()).filter(o => o.kind === 'qa').map(o => lesson().items[o.ii]).filter(x => x.qtype !== 'session');
+    const items = () => lessonOrder(p.level, lesson()).filter(o => o.kind === 'qa').map(o => lesson().items[o.ii]).filter(x => x.qtype !== 'session' && !isStory(x));
     const take = () => lesson().items.find(x => isQA(x) && x.qtype === 'session');
     const byId = id => lesson() && lesson().items.find(x => x.id === id);
     const mode = () => QA.mode.get(lid) || 'write';
@@ -1175,40 +1178,75 @@ function editItem(p, li, ii, isNew = false) {
 }
 
 /* ---------- Session mode ---------- */
-async function renderSession(id, startLesson) {
+let sessionFinish = null; // saves a recording that is still running
+async function renderSession(id, startLesson, startAll) {
   const p = planById(id);
   if (!p) { location.hash = '#/'; return; }
   const items = [];
-  p.lessons.forEach((l, li) => lessonOrder(p.level, l).filter(o => o.kind !== 'qa' || l.items[o.ii].recordings.length).forEach(o => items.push({ l, li, it: l.items[o.ii], ii: o.ii, o })));
+  p.lessons.forEach((l, li) => {
+    const ord = lessonOrder(p.level, l);
+    ord.filter(o => o.kind !== 'qa' || (l.items[o.ii].recordings.length && !isStory(l.items[o.ii]))).forEach(o => items.push({ l, li, it: l.items[o.ii], ii: o.ii, o }));
+    if (!isRoutineLevel(p.level) || !ord.some(o => o.kind === 'step')) return;
+    // last slide of a routine: every step in order; the item is only stored once something is recorded
+    let it = l.items.find(isStory); if (!it) { it = newItem('All steps'); it.kind = 'qa'; it.qtype = 'story'; }
+    items.push({ l, li, it, o: { kind: 'all' }, steps: ord.filter(o => o.kind === 'step').map(o => l.items[o.ii]) });
+  });
   if (!items.length) { toast('This plan has no items yet'); location.hash = '#/plan/' + id; return; }
-  let idx = Math.max(0, items.findIndex(x => x.li >= startLesson));
+  let idx = Math.max(0, items.findIndex(x => x.li >= startLesson && (!startAll || x.steps)));
   let auto = false;
   const v = $('#view');
   const wrap = document.createElement('div');
   wrap.className = 'session';
   v.innerHTML = ''; v.appendChild(wrap);
-  const exit = () => { auto = false; Player.onEnd = null; Player.stop(); if (Recorder.active) Recorder.stop(); document.removeEventListener('keydown', onKey); location.hash = '#/plan/' + id; };
+  const exit = async () => { auto = false; Player.onEnd = null; Player.stop(); if (sessionFinish) await sessionFinish(); document.removeEventListener('keydown', onKey); location.hash = '#/plan/' + id; };
+
+  // pick the number of columns that shows the photos as large as possible without scrolling
+  async function mosaic(stage, steps) {
+    stage.innerHTML = `<div class="mosaic">${steps.map((s, i) => `<figure><span class="item-num">${i + 1}</span>${s.imageId ? `<img alt="${esc(s.label)}">` : `<span class="mosaic-text">${esc(s.label) || '—'}</span>`}</figure>`).join('')}</div>`;
+    const box = stage.firstElementChild, figs = $$('figure', box), GAP = 8, MIN = 84;
+    const fit = () => {
+      const W = box.clientWidth, H = box.clientHeight, n = figs.length; if (!W || !H) return;
+      let best = { a: -1 };
+      for (let c = 1; c <= n; c++) {
+        const rows = Math.ceil(n / c), w = (W - GAP * (c - 1)) / c, h = Math.max(MIN, (H - GAP * (rows - 1)) / rows);
+        const over = rows * h + GAP * (rows - 1) > H + 1;
+        const a = figs.reduce((t, f) => { const im = $('img', f), k = im && im.naturalWidth ? im.naturalWidth / im.naturalHeight : 4 / 3; const iw = Math.min(w, h * k); return t + iw * iw / k; }, 0) * (over ? .001 : 1);
+        if (a > best.a) best = { a, c, h };
+      }
+      box.style.gridTemplateColumns = `repeat(${best.c}, minmax(0, 1fr))`; box.style.gridAutoRows = Math.floor(best.h) + 'px';
+    };
+    new ResizeObserver(fit).observe(box);
+    await Promise.all(figs.map(async (f, i) => { const im = $('img', f); if (!im) return; const u = await blobUrl(steps[i].imageId); if (!u) { im.replaceWith(Object.assign(document.createElement('span'), { className: 'mosaic-text', textContent: steps[i].label || '—' })); return; } im.src = u; try { await im.decode(); } catch (e) { /* shown when it loads */ } }));
+    fit();
+  }
 
   async function paint() {
-    const { l, it, o } = items[idx];
+    const { l, it, o, steps } = items[idx];
     const u = await blobUrl(it.imageId);
     wrap.innerHTML = `
       <div class="session-top">
         <button class="btn icon" id="s-exit" aria-label="Exit session">${ICON.x}</button>
-        <div class="title">Plan ${pad2(p.number)} · ${esc(l.title)} · ${o.kind === 'setting' ? 'Setting' : o.kind === 'step' ? `Step ${o.n}/${o.of}` : o.kind === 'qa' ? 'Q&A ' + esc(qaName(it)) : `${o.n}/${l.items.length}`}</div>
+        <div class="title">Plan ${pad2(p.number)} · ${esc(l.title)} · ${steps ? 'All steps' : o.kind === 'setting' ? 'Setting' : o.kind === 'step' ? `Step ${o.n}/${o.of}` : o.kind === 'qa' ? 'Q&A ' + esc(qaName(it)) : `${o.n}/${l.items.length}`}</div>
         <button class="btn small" id="s-auto">${auto ? 'Stop auto-play' : 'Auto-play'}</button>
       </div>
       <div class="session-stage" id="s-stage">${u ? `<img src="${u}" alt="${esc(it.label)}">` : `<div class="noimg">${esc(it.label || '—')}</div>`}</div>
       <div class="session-bottom">
         <div class="session-progress"><div style="width:${((idx + 1) / items.length) * 100}%"></div></div>
-        <div class="session-label">${esc(isQA(it) && !u ? it.transcription : isQA(it) && it.transcription ? it.label + ' — ' + it.transcription : it.label)}</div>
+        <div class="session-label">${steps ? 'All steps' : esc(isQA(it) && !u ? it.transcription : isQA(it) && it.transcription ? it.label + ' — ' + it.transcription : it.label)}</div>
         <div class="session-controls">
           <button class="btn icon" id="s-prev" ${idx === 0 ? 'disabled' : ''} aria-label="Previous">${ICON.prev}</button>
-          ${it.recordings.map((r, i) => `<button class="play-btn" data-sp="${i}" aria-label="Play ${esc(r.name)}">${ICON.play}</button>`).join('')}
+          ${it.recordings.map((r, i) => `<button class="play-btn" data-sp="${i}" aria-label="Play ${esc(r.name)}">${ICON.play}</button>${steps ? `<button class="btn icon s-del" data-sdel="${i}" aria-label="Delete ${esc(r.name)}">${ICON.trash}</button>` : ''}`).join('')}
           <button class="btn rec" id="s-rec">${Recorder.active ? '<span class="recording-dot"></span> Stop' : ICON.mic + ' Record'}</button>
           <button class="btn icon" id="s-next" ${idx === items.length - 1 ? 'disabled' : ''} aria-label="Next">${ICON.next}</button>
         </div>
       </div>`;
+    if (steps) mosaic($('#s-stage', wrap), steps);
+    $$('[data-sdel]', wrap).forEach(b => b.onclick = async () => {
+      if (Recorder.active) { toast('Stop the recording first'); return; }
+      if (!await confirmDialog('Delete recording?', `This recording will be removed ${everywhere()}.`, 'Delete', true)) return;
+      const [x] = it.recordings.splice(+b.dataset.sdel, 1); if (!it.recordings.length) l.items.splice(l.items.indexOf(it), 1);
+      Player.stop(); Sync.release([x.blobId], true); await savePlan(p); paint();
+    });
     $('#s-exit', wrap).onclick = exit;
     $('#s-prev', wrap).onclick = () => go(-1);
     $('#s-next', wrap).onclick = () => go(1);
@@ -1217,15 +1255,22 @@ async function renderSession(id, startLesson) {
     const rb = $('#s-rec', wrap);
     rb.onclick = async () => {
       if (!Recorder.supported) { toast('Recording isn’t supported in this browser'); return; }
-      if (!Recorder.active) {
-        auto = false; Player.onEnd = null; Player.stop();
-        try { await Recorder.start(); } catch (e) { toast('Microphone access was blocked'); return; }
-        rb.innerHTML = '<span class="recording-dot"></span> Stop';
-      } else {
-        const blob = await Recorder.stop();
-        if (blob && blob.size) { const name = nextRecName(it, blob.type); it.recordings.push({ id: uid(), name, blobId: await putBlob(blob, name) }); await savePlan(p); toast('Saved ' + name); }
-        paint();
-      }
+      if (sessionFinish) { await sessionFinish(); return; }
+      if (Recorder.active || rb.disabled) return;
+      auto = false; Player.onEnd = null; Player.stop(); rb.disabled = true;
+      try { await Recorder.start(); } catch (e) { toast('Microphone access was blocked'); return; } finally { rb.disabled = false; }
+      const t0 = Date.now(); QA.awake(true); // a sleeping screen would cut the recording off
+      const show = () => { rb.innerHTML = '<span class="recording-dot"></span> Stop' + (steps ? ' ' + QA.mmss((Date.now() - t0) / 1000) : ''); };
+      show(); const tick = setInterval(show, 500);
+      sessionFinish = async () => {
+        sessionFinish = null; clearInterval(tick); const free = Sync.hold();
+        try {
+          const blob = await Recorder.stop();
+          if (blob && blob.size) { const name = nextRecName(it, blob.type); it.recordings.push({ id: uid(), name, secs: Math.round((Date.now() - t0) / 1000), blobId: await putBlob(blob, name) }); if (!l.items.includes(it)) l.items.push(it); await savePlan(p); toast('Saved ' + name); }
+        } finally { free(); QA.awake(false); }
+        if (wrap.isConnected) await paint();
+      };
+      if (!wrap.isConnected) await sessionFinish(); // left while the microphone was starting
     };
     // swipe
     const st = $('#s-stage', wrap); let x0 = null;
@@ -1324,7 +1369,7 @@ function planToZipTree(p, lessonIdxs) {
     const l = p.lessons[li];
     const lpath = `${base}/${pad2(k + 1)} - ${safeName(l.title)}`;
     const items = lessonOrder(p.level, l).map(o => l.items[o.ii]).map((it, ii) => {
-      const ipath = `${lpath}/${pad2(ii + 1)} - ${safeName(it.qtype === 'session' ? 'QA recording' : isQA(it) ? 'QA ' + qaName(it).replace(' / ', '-') + (it.label ? ' - ' + it.label : '') : it.label || 'item')}`;
+      const ipath = `${lpath}/${pad2(ii + 1)} - ${safeName(it.qtype === 'session' ? 'QA recording' : isStory(it) ? 'All steps recording' : isQA(it) ? 'QA ' + qaName(it).replace(' / ', '-') + (it.label ? ' - ' + it.label : '') : it.label || 'item')}`;
       const out = { label: it.label, kind: it.kind || undefined, qtype: it.qtype, transcription: it.transcription, notes: it.notes, image: null, recordings: [] };
       if (it.imageId) { const name = it.imageName || 'image.jpeg'; out.image = `${ipath}/${name}`; files.push({ path: out.image, blobId: it.imageId }); }
       const used = new Set();
