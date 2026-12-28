@@ -1370,13 +1370,16 @@ function planToZipTree(p, lessonIdxs) {
   lessonIdxs.forEach((li, k) => {
     const l = p.lessons[li];
     const lpath = `${base}/${pad2(k + 1)} - ${safeName(l.title)}`;
-    const items = lessonOrder(p.level, l).map(o => l.items[o.ii]).map((it, ii) => {
-      const ipath = `${lpath}/${pad2(ii + 1)} - ${safeName(it.qtype === 'session' ? 'QA recording' : isStory(it) ? 'All steps recording' : isQA(it) ? 'QA ' + qaName(it).replace(' / ', '-') + (it.label ? ' - ' + it.label : '') : it.label || 'item')}`;
+    // the all-steps recording goes straight after the steps, ahead of the Q&A folders
+    const all = lessonOrder(p.level, l).map(o => l.items[o.ii]), rank = it => isStory(it) ? 1 : isQA(it) ? 2 : 0;
+    const items = all.map((it, k) => [it, k]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]).map((it, ii) => {
+      const ipath = `${lpath}/${pad2(ii + 1)} - ${safeName(it.qtype === 'session' ? 'QA recording' : isStory(it) ? ALL_STEPS : isQA(it) ? 'QA ' + qaName(it).replace(' / ', '-') + (it.label ? ' - ' + it.label : '') : it.label || 'item')}`;
       const out = { label: it.label, kind: it.kind || undefined, qtype: it.qtype, transcription: it.transcription, notes: it.notes, image: null, recordings: [] };
       if (it.imageId) { const name = it.imageName || 'image.jpeg'; out.image = `${ipath}/${name}`; files.push({ path: out.image, blobId: it.imageId }); }
+      if (isStory(it) && it.recordings.length) files.push({ path: `${ipath}/${ALL_STEPS}.jpg`, steps: all.filter(isStep) });
       const used = new Set();
-      it.recordings.forEach(r => {
-        let name = safeName(r.name || 'recording.m4a'); if (!extOf(name)) name += '.m4a';
+      it.recordings.forEach((r, k) => {
+        let name = isStory(it) ? `${ALL_STEPS}${it.recordings.length > 1 ? ' ' + (k + 1) : ''}.${extOf(r.name) || 'm4a'}` : safeName(r.name || 'recording.m4a'); if (!extOf(name)) name += '.m4a';
         while (used.has(name)) name = name.replace(/(\.[^.]+)$/, '-1$1'); used.add(name);
         files.push({ path: `${ipath}/${name}`, blobId: r.blobId }); out.recordings.push({ name: r.name, secs: r.secs, path: `${ipath}/${name}` });
       });
@@ -1387,11 +1390,45 @@ function planToZipTree(p, lessonIdxs) {
   const manifestPlan = { level: p.level, number: p.number, title: p.title, date: p.date, status: p.status, notes: p.notes, routines: p.routines, lessons };
   return { files, manifestPlan };
 }
+const ALL_STEPS = 'All steps together';
+// one picture of every step in order, like the last slide in Session
+async function stepsPicture(steps) {
+  const load = async s => {
+    const u = s.imageId && await getBlobRec(s.imageId).then(x => x && URL.createObjectURL(x.blob)); if (!u) return null;
+    const im = new Image(); im.src = u;
+    try { await im.decode(); return { im, u }; } catch (e) { URL.revokeObjectURL(u); return null; }
+  };
+  const ratios = [];
+  for (const s of steps) { const x = await load(s); if (x) { ratios.push(x.im.naturalWidth / x.im.naturalHeight); URL.revokeObjectURL(x.u); } }
+  ratios.sort((a, b) => a - b);
+  const k = Math.min(1.6, Math.max(.65, ratios[ratios.length >> 1] || 4 / 3)), n = steps.length, GAP = 16;
+  let cols = 1; while (cols < n && (cols * k) / Math.ceil(n / cols) < 1.2) cols++;
+  const rows = Math.ceil(n / cols), w = Math.floor(Math.min(800, (2800 - GAP * (cols + 1)) / cols)), h = Math.floor(Math.min(w / k, (4200 - GAP * (rows + 1)) / rows));
+  const c = document.createElement('canvas'); c.width = cols * w + GAP * (cols + 1); c.height = rows * h + GAP * (rows + 1);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.textBaseline = 'middle'; g.textAlign = 'center';
+  for (let i = 0; i < n; i++) {
+    const x = GAP + (i % cols) * (w + GAP), y = GAP + Math.floor(i / cols) * (h + GAP), pic = await load(steps[i]);
+    g.fillStyle = '#f1eee7'; g.fillRect(x, y, w, h);
+    if (pic) { const f = Math.min(w / pic.im.naturalWidth, h / pic.im.naturalHeight), iw = pic.im.naturalWidth * f, ih = pic.im.naturalHeight * f; g.drawImage(pic.im, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih); URL.revokeObjectURL(pic.u); }
+    else {
+      const size = Math.round(w / 14), lines = ['']; g.font = `${size}px Georgia, serif`; g.fillStyle = '#222';
+      (steps[i].label || '—').split(/\s+/).forEach(word => { const t = (lines[lines.length - 1] + ' ' + word).trim(); if (lines[lines.length - 1] && g.measureText(t).width > w * .8) lines.push(word); else lines[lines.length - 1] = t; });
+      lines.forEach((t, j) => g.fillText(t, x + w / 2, y + h / 2 + (j - (lines.length - 1) / 2) * size * 1.3, w * .9));
+    }
+    const b = Math.round(w / 9); g.fillStyle = 'rgba(0,0,0,.75)'; g.fillRect(x + 10, y + 10, b, b); g.fillStyle = '#fff'; g.font = `bold ${Math.round(b * .55)}px sans-serif`; g.fillText(i + 1, x + 10 + b / 2, y + 10 + b / 2 + 1);
+  }
+  return new Promise(ok => c.toBlob(ok, 'image/jpeg', .88));
+}
 async function buildZip(manifest, files, onProgress) {
   const zip = new JSZip();
   zip.file('lessonplan.json', JSON.stringify(manifest, null, 2));
   let i = 0, missing = 0;
   for (const f of files) {
+    if (f.steps) {
+      const pic = await stepsPicture(f.steps).catch(e => { console.warn('steps picture', e); return null; });
+      if (pic) zip.file(f.path, pic, { binary: true, compression: 'STORE' });
+      if (onProgress) onProgress(++i / files.length); continue;
+    }
     const rec = await getBlobRec(f.blobId); if (!rec) missing++;
     if (rec) zip.file(f.path, rec.blob, { binary: true, compression: 'STORE' });
     if (onProgress) onProgress(++i / files.length);
