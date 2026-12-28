@@ -1423,30 +1423,31 @@ async function importCultureMd(text) {
 }
 
 /* ---------- Export ---------- */
+// Every photo and recording of a plan sits in one folder, named so that they list in lesson order:
+// "03 - pouring water.jpeg", "03 - pouring water.m4a". In Level 2 the number is the step number and the setting photo is 00.
+const planFileName = p => `L${p.level} Plan ${pad2(p.number)}${fileTitle(planTitle(p)) ? ' - ' + fileTitle(planTitle(p)) : ''}`;
 function planToZipTree(p, lessonIdxs) {
-  // returns { files: [{path, blobId}], manifestPlan }
-  const base = `Level ${p.level}/Plan ${pad2(p.number)}`;
-  const files = [];
-  const lessons = [];
+  // returns { files: [{path, blobId}], manifestPlan }, with paths relative to the plan's own folder
+  const files = [], lessons = [], used = new Set();
+  const free = (stem, ext) => { let n = `${stem}.${ext}`, k = 2; while (used.has(n.toLowerCase())) n = `${stem} (${k++}).${ext}`; used.add(n.toLowerCase()); return n; };
   lessonIdxs.forEach((li, k) => {
-    const l = p.lessons[li];
-    const lpath = `${base}/${pad2(k + 1)} - ${safeName(l.title)}`;
-    // the all-steps recording goes straight after the steps, ahead of the Q&A folders
-    const all = lessonOrder(p.level, l).map(o => l.items[o.ii]), rank = it => isStory(it) ? 1 : isQA(it) ? 2 : 0;
-    const items = all.map((it, k) => [it, k]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]).map((it, ii) => {
-      const ipath = `${lpath}/${pad2(ii + 1)} - ${safeName(it.qtype === 'session' ? 'QA recording' : isStory(it) ? ALL_STEPS : isQA(it) ? 'QA ' + qaName(it).replace(' / ', '-') + (it.label ? ' - ' + it.label : '') : it.label || 'item')}`;
+    const l = p.lessons[li], many = lessonIdxs.length > 1 ? `${k + 1}-` : '';
+    // the all-steps recording goes straight after the steps, ahead of the Q&A
+    const all = lessonOrder(p.level, l).map(o => ({ it: l.items[o.ii], setting: o.kind === 'setting' })), rank = it => isStory(it) ? 1 : isQA(it) ? 2 : 0;
+    let n = 0;
+    const items = all.map((x, i) => [x, i]).sort((a, b) => rank(a[0].it) - rank(b[0].it) || a[1] - b[1]).map(([{ it, setting }]) => {
+      const title = it.qtype === 'session' ? 'QA recording' : isStory(it) ? ALL_STEPS : isQA(it) ? 'QA ' + qaName(it).replace(' / ', '-') + (it.label ? ' - ' + it.label : '') : it.label || (setting ? 'Setting photo' : 'item');
+      const stem = `${many}${pad2(setting ? 0 : ++n)} - ${safeName(title)}`;
       const out = { label: it.label, kind: it.kind || undefined, qtype: it.qtype, transcription: it.transcription, notes: it.notes, image: null, recordings: [] };
-      if (it.imageId) { const name = it.imageName || 'image.jpeg'; out.image = `${ipath}/${name}`; files.push({ path: out.image, blobId: it.imageId }); }
-      if (isStory(it) && it.recordings.length) files.push({ path: `${ipath}/${ALL_STEPS}.jpg`, steps: all.filter(isStep) });
-      const used = new Set();
-      it.recordings.forEach((r, k) => {
-        let name = isStory(it) ? `${ALL_STEPS}${it.recordings.length > 1 ? ' ' + (k + 1) : ''}.${extOf(r.name) || 'm4a'}` : safeName(r.name || 'recording.m4a'); if (!extOf(name)) name += '.m4a';
-        while (used.has(name)) name = name.replace(/(\.[^.]+)$/, '-1$1'); used.add(name);
-        files.push({ path: `${ipath}/${name}`, blobId: r.blobId }); out.recordings.push({ name: r.name, secs: r.secs, path: `${ipath}/${name}` });
+      if (it.imageId) { out.image = free(stem, extOf(it.imageName || '') || 'jpeg'); files.push({ path: out.image, blobId: it.imageId }); }
+      if (isStory(it) && it.recordings.length) files.push({ path: free(stem, 'jpg'), steps: all.map(x => x.it).filter(isStep) });
+      it.recordings.forEach((r, i) => {
+        const path = free(stem + (it.recordings.length > 1 ? ` - recording ${i + 1}` : ''), extOf(r.name || '') || 'm4a');
+        files.push({ path, blobId: r.blobId }); out.recordings.push({ name: r.name, secs: r.secs, path });
       });
       return out;
     });
-    lessons.push({ title: l.title, notes: l.notes, path: lpath, items });
+    lessons.push({ title: l.title, notes: l.notes, items });
   });
   const manifestPlan = { level: p.level, number: p.number, title: p.title, date: p.date, status: p.status, notes: p.notes, routines: p.routines, lessons };
   return { files, manifestPlan };
@@ -1485,6 +1486,7 @@ async function buildZip(manifest, files, onProgress) {
   zip.file('lessonplan.json', JSON.stringify(manifest, null, 2));
   let i = 0, missing = 0;
   for (const f of files) {
+    if (f.json) { zip.file(f.path, JSON.stringify(f.json, null, 2)); if (onProgress) onProgress(++i / files.length); continue; }
     if (f.steps) {
       const pic = await stepsPicture(f.steps).catch(e => { console.warn('steps picture', e); return null; });
       if (pic) zip.file(f.path, pic, { binary: true, compression: 'STORE' });
@@ -1502,7 +1504,7 @@ async function exportPlan(p) {
   const { files, manifestPlan } = planToZipTree(p, p.lessons.map((_, i) => i));
   const blob = await buildZip({ app: APP_ID, version: FORMAT_VERSION, kind: 'plan', exportedAt: new Date().toISOString(), plans: [manifestPlan] }, files);
   $('#toast').classList.remove('show');
-  await saveFile(blob, `L${p.level} Plan ${pad2(p.number)}${fileTitle(planTitle(p)) ? ' - ' + fileTitle(planTitle(p)) : ''}.zip`);
+  await saveFile(blob, planFileName(p) + '.zip');
 }
 async function exportLesson(p, li) {
   toast('Preparing lesson file…', 60000);
@@ -1512,8 +1514,15 @@ async function exportLesson(p, li) {
   await saveFile(blob, `L${p.level} Plan ${pad2(p.number)} lesson${fileTitle(p.lessons[li].title) ? ' - ' + fileTitle(p.lessons[li].title) : ''}.zip`);
 }
 async function exportMany(plans, name, onProgress) {
-  const all = []; const mplans = [];
-  for (const p of plans) { const t = planToZipTree(p, p.lessons.map((_, i) => i)); all.push(...t.files); mplans.push(t.manifestPlan); }
+  const all = [], mplans = [], dirs = new Set();
+  for (const p of plans) {
+    const t = planToZipTree(p, p.lessons.map((_, i) => i)); let dir = planFileName(p), k = 2; while (dirs.has(dir.toLowerCase())) dir = `${planFileName(p)} (${k++})`; dirs.add(dir.toLowerCase());
+    // each plan's folder can also be imported by itself
+    all.push({ path: `${dir}/lessonplan.json`, json: { app: APP_ID, version: FORMAT_VERSION, kind: 'plan', exportedAt: new Date().toISOString(), plans: [t.manifestPlan] } });
+    all.push(...t.files.map(f => ({ ...f, path: `${dir}/${f.path}` })));
+    const at = x => x && `${dir}/${x}`;
+    mplans.push({ ...t.manifestPlan, lessons: t.manifestPlan.lessons.map(l => ({ ...l, items: l.items.map(it => ({ ...it, image: at(it.image), recordings: it.recordings.map(r => ({ ...r, path: at(r.path) })) })) })) });
+  }
   const blob = await buildZip({ app: APP_ID, version: FORMAT_VERSION, kind: 'backup', exportedAt: new Date().toISOString(), plans: mplans, routines: S.routines, culture: S.culture }, all, onProgress);
   await saveFile(blob, name);
 }
@@ -1524,7 +1533,7 @@ async function entriesFromFiles(files) {
   const out = [];
   for (const f of files) {
     const path = (f.webkitRelativePath || f._path || f.name).replace(/^\/+/, '');
-    if (/\.zip$/i.test(f.name)) out.push(...await entriesFromZip(f));
+    if (/\.zip$/i.test(f.name)) out.push(...(await entriesFromZip(f)).map(e => ({ ...e, path: `${f.name}/${e.path}` }))); // several files at once must not mix
     else out.push({ path, file: f });
   }
   return out;
@@ -1597,21 +1606,29 @@ function parseImmerse(entries) {
   return { plans: out, culture, skipped };
 }
 
+// the app's own exports among the files, each paired with a way to find its photos and recordings
+async function readManifests(entries) {
+  const nfc = x => x.normalize('NFC'), old = x => nfc(x).replace(/^.*?(Level \d+\/Plan \d+\/)/, '$1');
+  const byPath = new Map(entries.map(e => [nfc(e.path), e.file])), byOld = new Map(entries.map(e => [old(e.path), e.file]));
+  const found = entries.filter(e => /(^|\/)lessonplan\.json$/.test(e.path)).map(e => ({ file: e.file, dir: e.path.replace(/lessonplan\.json$/, '') })).sort((a, b) => a.dir.length - b.dir.length);
+  const out = [];
+  for (const f of found) {
+    if (out.some(o => f.dir.startsWith(o.dir))) continue; // a plan inside a backup is already covered by the backup
+    let manifest = null; try { manifest = JSON.parse(await f.file.text()); } catch (e) { /* not ours */ }
+    if (manifest && manifest.app === APP_ID) out.push({ manifest, dir: f.dir, findBlob: path => byPath.get(nfc(f.dir + path)) || byOld.get(old(path)) });
+  }
+  return out;
+}
 async function runImport(entries, ui = {}) { const free = Sync.hold(); try { return await runImportInner(entries, ui); } finally { free(); } }
 async function runImportInner(entries, ui = {}) {
   const progress = ui.progress || (() => {});
-  // Our own format?
-  const man = entries.find(e => /(^|\/)lessonplan\.json$/.test(e.path));
-  let manifest = null;
-  if (man) { try { manifest = JSON.parse(await man.file.text()); } catch (e) { manifest = null; } }
-  const byPath = new Map(entries.map(e => [e.path.replace(/^.*?(Level \d+\/Plan \d+\/)/, '$1'), e.file]));
-  const findBlob = path => byPath.get(path) || byPath.get(path.replace(/^.*?(Level \d+\/Plan \d+\/)/, '$1'));
+  const own = await readManifests(entries);
 
   let incoming = []; // [{level, number, build: async () => plan}]
   let cultureEntry = null;
-  if (manifest && manifest.app === APP_ID) {
+  if (own.length) for (const { manifest, findBlob } of own) {
     if (manifest.kind === 'lesson' && ui.intoPlan) return importLessonManifest(ui.intoPlan, manifest, findBlob);
-    for (const mp of manifest.plans || []) incoming.push({ level: mp.level, number: mp.number, label: mp.title || mp.lessons.map(l => l.title).join(' · '), lessonCount: mp.lessons.length, kind: manifest.kind, source: { type: 'manifest', mp } });
+    for (const mp of manifest.plans || []) incoming.push({ level: mp.level, number: mp.number, label: mp.title || mp.lessons.map(l => l.title).join(' · '), lessonCount: mp.lessons.length, kind: manifest.kind, source: { type: 'manifest', mp, findBlob } });
     if (manifest.kind === 'backup') { if (manifest.routines) { S.routines = Object.assign(S.routines, manifest.routines); await saveMeta('routines', S.routines); } if (manifest.culture) { S.culture = manifest.culture; await saveMeta('culture', S.culture); } }
   } else {
     const parsed = parseImmerse(entries);
@@ -1644,7 +1661,7 @@ async function runImportInner(entries, ui = {}) {
     if (existing && mode === 'both') number = Math.max(0, ...S.plans.filter(p => p.level === x.level).map(p => p.number)) + 1;
     const plan = newPlan(x.level, number);
     if (x.source.type === 'immerse') await fillFromImmerse(plan, x.source.ip);
-    else await fillFromManifest(plan, x.source.mp, findBlob);
+    else await fillFromManifest(plan, x.source.mp, x.source.findBlob);
     if (existing && mode === 'replace') {
       S.plans = S.plans.filter(p => p.id !== existing.id); await Sync.deletePlan(existing);
     }
@@ -1693,11 +1710,9 @@ async function importLessonFileInto(plan, file) {
   const free = Sync.hold();
   try {
     const entries = await entriesFromZip(file);
-    const man = entries.find(e => /(^|\/)lessonplan\.json$/.test(e.path));
-    if (man) {
-      const m = JSON.parse(await man.file.text());
-      const byPath = new Map(entries.map(e => [e.path, e.file]));
-      await importLessonManifest(plan, m, p => byPath.get(p));
+    const [own] = await readManifests(entries);
+    if (own) {
+      await importLessonManifest(plan, own.manifest, own.findBlob);
     } else {
       const parsed = parseImmerse(entries);
       for (const ip of parsed.plans) { const tmp = newPlan(plan.level, 0); await fillFromImmerse(tmp, ip); plan.lessons.push(...tmp.lessons); }
