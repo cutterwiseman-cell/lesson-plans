@@ -27,6 +27,7 @@ const numericSort = (a, b) => a.localeCompare(b, undefined, { numeric: true, sen
 const ICON = {
   grip: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>',
   play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/></svg>',
   stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>',
@@ -229,22 +230,76 @@ async function saveFile(blob, filename) {
 }
 
 /* ---------- audio ---------- */
+// One player for the whole app. In Session its controls sit above the buttons; everywhere else they appear in a bar at the bottom.
 const Player = {
-  audio: new Audio(), current: null, onEnd: null,
-  async play(blobId, btn) {
-    if (this.current === blobId && !this.audio.paused) { this.stop(); return; }
-    this.stop();
-    const u = await blobUrl(blobId); if (!u) return;
-    this.audio.src = u; this.current = blobId;
-    if (btn) { btn.classList.add('playing'); btn.innerHTML = ICON.stop; this.btn = btn; }
-    try { await this.audio.play(); } catch (e) { this.stop(); toast('Could not play this recording'); }
+  audio: new Audio(), current: null, onEnd: null, dur: 0, btn: null, SKIP: 5, RATES: [1, .75, .5], tok: 0,
+  get playing() { return !!this.current && !this.audio.paused && !this.audio.ended; },
+  async load(blobId) { // ready to play or scrub, without starting
+    if (this.current === blobId) return true;
+    this.stop(); const tok = ++this.tok;
+    const u = await blobUrl(blobId); if (!u || tok !== this.tok) return false;
+    this.audio.src = u; this.current = blobId; this.dur = 0; this.audio.load(); this.paint();
+    // recordings made in the app often don't state their length, so measure those
+    const measure = async () => {
+      if (tok !== this.tok) return;
+      if (isFinite(this.audio.duration)) this.dur = this.audio.duration;
+      else try { const rec = await getBlobRec(blobId); const d = (await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await rec.blob.arrayBuffer())).duration; if (tok === this.tok) this.dur = d; } catch (e) { /* the slider then follows what has played */ }
+      this.paint();
+    };
+    if (this.audio.readyState >= 1) measure(); else this.audio.addEventListener('loadedmetadata', measure, { once: true });
+    return true;
   },
-  stop() {
-    this.audio.pause(); this.current = null;
-    if (this.btn) { this.btn.classList.remove('playing'); this.btn.innerHTML = ICON.play; this.btn = null; }
+  async play(blobId, btn) { // starts it, or pauses and resumes if it's already the current one
+    if (this.current === blobId && this.playing) { this.audio.pause(); return; }
+    if (this.current !== blobId && !await this.load(blobId)) { if (!this.current) toast('This recording isn’t on this device yet'); return; }
+    this.btn = btn || null; if (!$('.session')) this.dock(true);
+    try { await this.audio.play(); } catch (e) { if (e.name !== 'AbortError') { this.stop(); toast('Could not play this recording'); } }
+  },
+  toggle() { if (this.current) this.play(this.current, this.btn); },
+  stop() { this.tok++; this.audio.pause(); this.current = null; this.dur = 0; this.dock(false); this.paint(); this.btn = null; },
+  seek(t) { if (!this.current) return; const d = this.length(); this.audio.currentTime = Math.max(0, d ? Math.min(t, d - .05) : t); this.paint(); },
+  length() { return this.dur || (isFinite(this.audio.duration) && this.audio.duration) || 0; },
+  rate() { const n = this.RATES[(this.RATES.indexOf(this.audio.playbackRate) + 1) % this.RATES.length]; this.audio.defaultPlaybackRate = this.audio.playbackRate = n; this.paint(); },
+  html: extra => `<div class="ap"><div class="ap-line"><span class="ap-now">0:00</span><div class="ap-track"><input type="range" min="0" max="1" step="0.1" value="0" aria-label="Position in the recording"><div class="ap-rail"><div class="ap-fill"></div></div><div class="ap-thumb"></div></div><span class="ap-len">0:00</span></div>
+    <div class="ap-btns"><button class="btn" data-ap="back" aria-label="Back 5 seconds">−5s</button><button class="btn" data-ap="fwd" aria-label="Forward 5 seconds">+5s</button><button class="btn" data-ap="rate" aria-label="Playback speed">1×</button>${extra || ''}</div></div>`,
+  wire(el) {
+    $('[data-ap=back]', el).onclick = () => this.seek(this.audio.currentTime - this.SKIP);
+    $('[data-ap=fwd]', el).onclick = () => this.seek(this.audio.currentTime + this.SKIP);
+    $('[data-ap=rate]', el).onclick = () => this.rate();
+    const tr = $('.ap-track', el), inp = $('input', el);
+    const at = e => { const b = tr.getBoundingClientRect(); this.seek(Math.min(1, Math.max(0, (e.clientX - b.left) / b.width)) * this.length()); };
+    tr.onpointerdown = e => { if (!this.current || e.button) return; e.preventDefault(); try { tr.setPointerCapture(e.pointerId); } catch (x) { /* fine */ } this.drag = this.playing ? 'resume' : 'hold'; this.audio.pause(); at(e); };
+    tr.onpointermove = e => { if (this.drag) at(e); };
+    tr.onpointerup = tr.onpointercancel = () => { const d = this.drag; this.drag = null; if (d === 'resume') this.audio.play().catch(() => {}); this.paint(); };
+    inp.oninput = () => this.seek(+inp.value);
+    this.paint();
+  },
+  dock(on) {
+    let d = $('#dock');
+    if (!on) { if (d) d.remove(); return; }
+    if (d) return;
+    d = document.createElement('div'); d.id = 'dock'; d.setAttribute('role', 'region'); d.setAttribute('aria-label', 'Recording player');
+    d.innerHTML = `<button class="play-btn" data-ap="play" aria-label="Play or pause">${ICON.pause}</button>${this.html()}<button class="btn ghost icon" data-ap="close" aria-label="Close player">${ICON.x}</button>`;
+    document.body.appendChild(d); this.wire(d);
+    $('[data-ap=play]', d).onclick = () => this.toggle(); $('[data-ap=close]', d).onclick = () => this.stop();
+  },
+  paint() {
+    const on = this.playing || this.drag === 'resume', t = this.current ? this.audio.currentTime : 0, len = Math.max(this.length(), this.current ? t : 0);
+    const icon = b => { const k = on ? 'pause' : 'play'; if (b.dataset.icon !== k) { b.dataset.icon = k; const i = $('.s-ic', b) || b; i.innerHTML = ICON[k]; const w = $('.s-tx', b); if (w) w.textContent = on ? 'Pause' : 'Play'; } b.classList.toggle('playing', on); };
+    if (this.btn) icon(this.btn);
+    $$('[data-ap=play]').forEach(icon);
+    $$('.ap').forEach(el => {
+      const f = len ? Math.min(1, t / len) : 0, inp = $('input', el);
+      $('.ap-now', el).textContent = QA.mmss(t + .05); $('.ap-len', el).textContent = QA.mmss(Math.round(len));
+      $('.ap-fill', el).style.width = $('.ap-thumb', el).style.left = f * 100 + '%';
+      inp.max = len || 1; inp.value = t; inp.setAttribute('aria-valuetext', QA.mmss(t) + ' of ' + QA.mmss(len));
+      $('[data-ap=rate]', el).textContent = this.audio.playbackRate + '×';
+    });
   },
 };
-Player.audio.addEventListener('ended', () => { const cb = Player.onEnd; Player.stop(); if (cb) cb(); });
+['play', 'pause', 'seeked', 'timeupdate', 'ratechange'].forEach(k => Player.audio.addEventListener(k, () => Player.paint()));
+(function smooth() { if (Player.playing) Player.paint(); requestAnimationFrame(smooth); })();
+Player.audio.addEventListener('ended', () => { if (Player.drag) return; Player.dur = Player.dur || Player.audio.currentTime; Player.paint(); const cb = Player.onEnd; if (cb) cb(); });
 
 const Recorder = {
   rec: null, chunks: [], stream: null,
@@ -1220,9 +1275,12 @@ async function renderSession(id, startLesson, startAll) {
     fit();
   }
 
+  let sel = 0, painting = 0;
+  const recHtml = t => t === undefined ? `<span class="s-ic">${ICON.mic}</span><span class="s-tx">Record</span>` : `<span class="s-ic">${ICON.stop}</span><span class="s-tx">Stop ${QA.mmss(t)}</span>`;
   async function paint() {
-    const { l, it, o, steps } = items[idx];
-    const u = await blobUrl(it.imageId);
+    const { l, it, o, steps } = items[idx], n = it.recordings.length, my = ++painting;
+    sel = Math.max(0, Math.min(sel, n - 1));
+    const u = await blobUrl(it.imageId); if (my !== painting) return; // moved on while the photo was loading
     wrap.innerHTML = `
       <div class="session-top">
         <button class="btn icon" id="s-exit" aria-label="Exit session">${ICON.x}</button>
@@ -1233,27 +1291,29 @@ async function renderSession(id, startLesson, startAll) {
       <div class="session-bottom">
         <div class="session-progress"><div style="width:${((idx + 1) / items.length) * 100}%"></div></div>
         <div class="session-label">${steps ? 'All steps' : esc(isQA(it) && !u ? it.transcription : isQA(it) && it.transcription ? it.label + ' — ' + it.transcription : it.label)}</div>
+        ${n ? Player.html(`${n > 1 ? it.recordings.map((r, i) => `<button class="btn ${i === sel ? 'on' : ''}" data-take="${i}" aria-label="Recording ${i + 1}" aria-pressed="${i === sel}">${i + 1}</button>`).join('') : ''}${steps ? `<button class="btn" id="s-del" aria-label="Delete this recording">${ICON.trash}</button>` : ''}`) : ''}
         <div class="session-controls">
-          <button class="btn icon s-nav" id="s-prev" ${idx === 0 ? 'disabled' : ''} aria-label="Previous">${ICON.prev}</button>
-          <div class="session-mid">
-          ${it.recordings.map((r, i) => `<span class="s-take"><button class="play-btn" data-sp="${i}" aria-label="Play ${esc(r.name)}">${ICON.play}</button>${steps ? `<button class="btn icon s-del" data-sdel="${i}" aria-label="Delete ${esc(r.name)}">${ICON.trash}</button>` : ''}</span>`).join('')}
-          <button class="btn rec" id="s-rec">${Recorder.active ? '<span class="recording-dot"></span> Stop' : ICON.mic + ' Record'}</button>
-          </div>
-          <button class="btn icon s-nav" id="s-next" ${idx === items.length - 1 ? 'disabled' : ''} aria-label="Next">${ICON.next}</button>
+          <button class="btn" id="s-prev" ${idx === 0 ? 'disabled' : ''} aria-label="Previous">${ICON.prev}</button>
+          <button class="btn s-play" id="s-play" data-ap="play" ${n ? '' : 'disabled'}><span class="s-ic">${ICON.play}</span><span class="s-tx">Play</span></button>
+          <button class="btn rec" id="s-rec">${recHtml()}</button>
+          <button class="btn" id="s-next" ${idx === items.length - 1 ? 'disabled' : ''} aria-label="Next">${ICON.next}</button>
         </div>
       </div>`;
     if (steps) mosaic($('#s-stage', wrap), steps);
-    $$('[data-sdel]', wrap).forEach(b => b.onclick = async () => {
+    if (n) { Player.wire($('.ap', wrap)); await Player.load(it.recordings[sel].blobId); if (my !== painting) return; } else Player.stop();
+    const del = $('#s-del', wrap);
+    if (del) del.onclick = async () => {
       if (Recorder.active) { toast('Stop the recording first'); return; }
-      if (!await confirmDialog('Delete recording?', `This recording will be removed ${everywhere()}.`, 'Delete', true)) return;
-      const [x] = it.recordings.splice(+b.dataset.sdel, 1); if (!it.recordings.length) l.items.splice(l.items.indexOf(it), 1);
+      if (!await confirmDialog('Delete recording?', `Recording ${sel + 1} will be removed ${everywhere()}.`, 'Delete', true)) return;
+      const [x] = it.recordings.splice(sel, 1); if (!it.recordings.length) l.items.splice(l.items.indexOf(it), 1);
       Player.stop(); Sync.release([x.blobId], true); await savePlan(p); paint();
-    });
+    };
     $('#s-exit', wrap).onclick = exit;
     $('#s-prev', wrap).onclick = () => go(-1);
     $('#s-next', wrap).onclick = () => go(1);
-    $$('[data-sp]', wrap).forEach(b => b.onclick = () => { Player.onEnd = null; Player.play(it.recordings[+b.dataset.sp].blobId, b); });
-    $('#s-auto', wrap).onclick = () => { auto = !auto; if (auto) playAuto(); else { Player.onEnd = null; Player.stop(); } $('#s-auto', wrap).textContent = auto ? 'Stop auto-play' : 'Auto-play'; };
+    $('#s-play', wrap).onclick = () => { if (!auto) Player.onEnd = null; Player.play(it.recordings[sel].blobId); };
+    $$('[data-take]', wrap).forEach(b => b.onclick = () => { if (!auto) Player.onEnd = null; sel = +b.dataset.take; $$('[data-take]', wrap).forEach((x, i) => { x.classList.toggle('on', i === sel); x.setAttribute('aria-pressed', i === sel); }); if (Player.current !== it.recordings[sel].blobId || !Player.playing) Player.play(it.recordings[sel].blobId); });
+    $('#s-auto', wrap).onclick = () => { auto = !auto; if (auto) playAuto(); else { Player.onEnd = null; Player.audio.pause(); } $('#s-auto', wrap).textContent = auto ? 'Stop auto-play' : 'Auto-play'; };
     const rb = $('#s-rec', wrap);
     rb.onclick = async () => {
       if (!Recorder.supported) { toast('Recording isn’t supported in this browser'); return; }
@@ -1262,13 +1322,14 @@ async function renderSession(id, startLesson, startAll) {
       auto = false; Player.onEnd = null; Player.stop(); rb.disabled = true;
       try { await Recorder.start(); } catch (e) { toast('Microphone access was blocked'); return; } finally { rb.disabled = false; }
       const t0 = Date.now(); QA.awake(true); // a sleeping screen would cut the recording off
-      const show = () => { rb.innerHTML = '<span class="recording-dot"></span> Stop' + (steps ? ' ' + QA.mmss((Date.now() - t0) / 1000) : ''); };
+      $$('.session-bottom button', wrap).forEach(b => { if (b !== rb) b.disabled = true; }); rb.classList.add('live');
+      const show = () => { rb.innerHTML = recHtml((Date.now() - t0) / 1000); };
       show(); const tick = setInterval(show, 500);
       sessionFinish = async () => {
         sessionFinish = null; clearInterval(tick); const free = Sync.hold();
         try {
           const blob = await Recorder.stop();
-          if (blob && blob.size) { const name = nextRecName(it, blob.type); it.recordings.push({ id: uid(), name, secs: Math.round((Date.now() - t0) / 1000), blobId: await putBlob(blob, name) }); if (!l.items.includes(it)) l.items.push(it); await savePlan(p); toast('Saved ' + name); }
+          if (blob && blob.size) { const name = nextRecName(it, blob.type); it.recordings.push({ id: uid(), name, secs: Math.round((Date.now() - t0) / 1000), blobId: await putBlob(blob, name) }); if (!l.items.includes(it)) l.items.push(it); sel = it.recordings.length - 1; await savePlan(p); toast('Recording saved'); }
         } finally { free(); QA.awake(false); }
         if (wrap.isConnected) await paint();
       };
@@ -1281,20 +1342,20 @@ async function renderSession(id, startLesson, startAll) {
   }
   function playAuto() {
     const it = items[idx].it;
-    const btn = $('[data-sp="0"]', wrap);
-    if (!it.recordings.length) { setTimeout(() => { if (auto && idx < items.length - 1) { idx++; paint().then(playAuto); } else auto = false; }, 2500); return; }
-    Player.onEnd = () => setTimeout(() => { if (!auto) return; if (idx < items.length - 1) { idx++; paint().then(playAuto); } else { auto = false; paint(); } }, 1200);
-    Player.play(it.recordings[0].blobId, btn);
+    if (!it.recordings.length) { setTimeout(() => { if (auto && idx < items.length - 1) { idx++; sel = 0; paint().then(playAuto); } else auto = false; }, 2500); return; }
+    Player.onEnd = () => setTimeout(() => { if (!auto) return; if (idx < items.length - 1) { idx++; sel = 0; paint().then(playAuto); } else { auto = false; paint(); } }, 1200);
+    if (!Player.playing) Player.play(it.recordings[sel].blobId);
   }
   async function go(d) {
     if (Recorder.active) return;
     const n = idx + d; if (n < 0 || n >= items.length) return;
-    Player.onEnd = null; Player.stop(); idx = n; await paint(); if (auto) playAuto();
+    Player.onEnd = null; Player.stop(); idx = n; sel = 0; await paint(); if (auto) playAuto();
   }
   const onKey = e => {
     if (!wrap.isConnected) { document.removeEventListener('keydown', onKey); return; }
+    if (e.target.type === 'range' || $('.overlay')) return;
     if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Escape') exit();
-    else if (e.key === ' ') { e.preventDefault(); const b = $('[data-sp="0"]', wrap); if (b) b.click(); }
+    else if (e.key === ' ') { e.preventDefault(); const b = $('#s-play', wrap); if (b) b.click(); }
   };
   document.addEventListener('keydown', onKey);
   paint();

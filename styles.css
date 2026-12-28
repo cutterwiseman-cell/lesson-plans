@@ -170,12 +170,6 @@ textarea.input, .field textarea { min-height: 70px; resize: vertical; width: 100
 .session-stage .noimg { font-family: var(--serif); font-size: clamp(1.6rem, 5vw, 3rem); text-align: center; padding: 20px; }
 .session-bottom { padding: 12px 16px calc(16px + var(--safe-b)); display: grid; gap: 10px; background: linear-gradient(transparent, rgba(0,0,0,.5)); }
 .session-label { font-family: var(--serif); font-size: 1.2rem; text-align: center; }
-.session-controls { display: flex; justify-content: center; align-items: center; gap: 10px; flex-wrap: wrap; }
-.session-controls .btn { background: rgba(255,255,255,.1); border-color: transparent; color: #f2efe8; min-height: 48px; }
-.session-controls .btn.rec { background: var(--rec); }
-.session-controls .btn.primary { background: #f2efe8; color: #111; }
-.session .play-btn { width: 52px; height: 52px; background: #f2efe8; color: #111; }
-.session .play-btn.playing { background: var(--accent); color: #fff; }
 .session-progress { height: 3px; background: rgba(255,255,255,.12); border-radius: 2px; overflow: hidden; }
 .session-progress div { height: 100%; background: #f2efe8; }
 
@@ -282,14 +276,41 @@ body.is-dragging { cursor: grabbing; -webkit-user-select: none; user-select: non
 .mosaic img { width: 100%; height: 100%; object-fit: contain; }
 .mosaic .item-num { font-size: .85rem; z-index: 1; background: rgba(0,0,0,.7); }
 .mosaic-text { font-family: var(--serif); font-size: clamp(.8rem, 1.6vw, 1.3rem); line-height: 1.25; text-align: center; padding: 24px 8px 8px; overflow: hidden; max-height: 100%; }
-.session-controls .s-del { margin-left: -6px; background: transparent; opacity: .7; }
 
-/* big previous / next at the screen edges, recordings between them */
-.session-controls { flex-wrap: nowrap; justify-content: space-between; align-items: flex-end; }
-.session-mid { min-height: 76px; }
-.s-take { display: inline-flex; align-items: center; gap: 10px; }
-.session-mid { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; }
-.session-controls .s-nav { flex: none; width: 128px; height: 80px; border-radius: 18px; background: rgba(255,255,255,.18); }
-.session-controls .s-nav svg { width: 44px; height: 44px; }
-.session-controls .s-nav:disabled { opacity: .3; }
-@media (max-width: 640px) { .session-controls .s-nav { width: 76px; height: 76px; } .session-controls .s-nav svg { width: 38px; height: 38px; } }
+/* Session: four big buttons along the bottom */
+.session-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; width: 100%; max-width: 1000px; margin: 0 auto; }
+.session-controls .btn { height: 104px; padding: 0 4px; border-radius: 20px; background: rgba(255,255,255,.18); border-color: transparent; color: #f2efe8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 1.1rem; white-space: nowrap; font-variant-numeric: tabular-nums; touch-action: manipulation; }
+.session-controls .btn svg { width: 46px; height: 46px; }
+.session-controls .s-ic { display: grid; }
+.session-controls .btn.s-play { background: #f2efe8; color: #111; }
+.session-controls .btn.rec { background: var(--rec); }
+.session-controls .btn.live { box-shadow: 0 0 0 4px rgba(255,255,255,.35); }
+.session-controls .btn:disabled { opacity: .3; }
+@media (max-width: 640px) { .session-controls { gap: 8px; } .session-controls .btn { height: 84px; font-size: .95rem; gap: 4px; } .session-controls .btn svg { width: 38px; height: 38px; } }
+@media (max-height: 480px) { .session-controls .btn { height: 60px; flex-direction: row; } .session-controls .btn svg { width: 28px; height: 28px; } .session-label { display: none; } }
+body:has(.session) #toast { bottom: auto; top: calc(env(safe-area-inset-top, 0px) + 64px); }
+
+/* recording player */
+.ap { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; width: 100%; min-width: 0; max-width: 1000px; margin: 0 auto; }
+.ap-line { flex: 1 1 300px; min-width: 0; display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; }
+.ap-track { position: relative; flex: 1; min-width: 0; height: 48px; margin: 0 10px; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
+.ap-track input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
+.ap-rail { position: absolute; left: 0; right: 0; top: 50%; height: 8px; margin-top: -4px; border-radius: 4px; background: color-mix(in srgb, currentColor 22%, transparent); overflow: hidden; }
+.ap-fill { height: 100%; width: 0; background: var(--accent); }
+.ap-thumb { position: absolute; top: 50%; left: 0; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+.ap-track input:focus-visible ~ .ap-thumb { outline: 3px solid currentColor; outline-offset: 2px; }
+.ap-btns { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.ap-btns .btn { min-width: 56px; min-height: 48px; padding: 0 10px; justify-content: center; font-variant-numeric: tabular-nums; touch-action: manipulation; }
+.session .ap-btns .btn { background: rgba(255,255,255,.1); border-color: transparent; color: #f2efe8; }
+.session .ap-btns .btn.on { background: #f2efe8; color: #111; }
+.session .ap-btns .btn:disabled { opacity: .3; }
+#dock { position: fixed; left: 50%; bottom: calc(10px + var(--safe-b)); transform: translateX(-50%); z-index: 60; width: min(760px, calc(100vw - 20px)); display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,.3); }
+#dock > .play-btn { width: 56px; height: 56px; } #dock > .play-btn svg { width: 24px; height: 24px; }
+#dock .ap-line { flex-basis: 260px; }
+body:has(#dock) .sheet { padding-bottom: 150px; }
+body:has(#dock) main { padding-bottom: 170px; }
+body:has(#dock) .qa-card { bottom: calc(100px + var(--safe-b)); }
+body:has(#dock) #toast { bottom: calc(140px + var(--safe-b)); }
+@media (max-width: 640px) { .ap-btns { flex: 1 1 100%; } #dock { gap: 8px; padding: 8px; } #dock .ap-line { flex-basis: 180px; gap: 4px; } body:has(#dock) .qa-card { bottom: calc(140px + var(--safe-b)); } }
+@media (max-width: 640px) { .session .ap-btns { gap: 6px; flex-wrap: nowrap; overflow-x: auto; } .session .ap-btns .btn { flex: 1 0 auto; min-width: 48px; padding: 0 4px; } }
+.session .ap-fill, .session .ap-thumb { background: #5fc4b8; }
