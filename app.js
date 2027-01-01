@@ -172,6 +172,53 @@ function lessonOrder(level, l) {
 const newLesson = title => ({ id: uid(), title: title || 'New lesson', notes: '', items: [] });
 const newItem = label => ({ id: uid(), label: label || '', imageId: null, imageName: '', recordings: [], transcription: '', notes: '' });
 
+/* ---------- keyboard shortcuts ----------
+   Windows handle their own keys in modal(), Session in renderSession(); everything else is here. */
+const APPLE = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+const Keys = {
+  cmd: APPLE ? '⌘' : 'Ctrl+', alt: APPLE ? '⌥' : 'Alt+', shift: APPLE ? '⇧' : 'Shift+', enter: APPLE ? '↩' : 'Enter',
+  mod: e => e.metaKey || e.ctrlKey,
+  plain: e => !e.metaKey && !e.ctrlKey && !e.altKey,
+  onlyAlt: e => e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey,
+  typing: t => !!t && !!t.matches && t.matches('textarea, select, input:not([type=checkbox]):not([type=range])'),
+  help() {
+    const { cmd, alt, shift, enter } = Keys;
+    const groups = [
+      ['Editing a step or photo', [[cmd + enter, 'Save and close'], [cmd + shift + enter, 'Save and add the next step'], [alt + 'P', 'Add or replace the photo'], [alt + 'R', 'Record, then stop'], [alt + '↑ / ' + alt + '↓', 'Previous / next step'], ['Esc', 'Close (your changes are kept)']]],
+      ['Plan page', [['N', 'Add a step'], ['P', 'Add several photos'], ['L', 'Add a routine or lesson'], ['S', 'Start a session'], [cmd + enter, 'Finish typing in a box']]],
+      ['Plans list', [['N', 'New plan'], ['1 – 4', 'Switch level']]],
+      ['Session', [['← / →', 'Previous / next'], ['Space', 'Play or pause'], ['R', 'Record, then stop'], ['A', 'Auto-play'], ['Esc', 'Exit']]],
+      ['Anywhere', [['Space', 'Play or pause the open recording'], ['?', 'Show this list']]],
+    ];
+    return modal(`<div class="sheet-head"><h2>Keyboard shortcuts</h2><button class="btn ghost icon" data-close="" data-enter aria-label="Close">${ICON.x}</button></div>
+      <div class="keys">${groups.map(([t, rows]) => `<section><h3>${t}</h3><dl>${rows.map(([k, d]) => `<div><dt>${esc(d)}</dt><dd><kbd>${esc(k)}</kbd></dd></div>`).join('')}</dl></section>`).join('')}</div>
+      <p class="small muted">Single letters work when you aren’t typing. On the plan page they act on the routine or lesson filling most of the screen.</p>`);
+  },
+  // the lesson being worked on: the one filling most of the screen
+  lesson() {
+    const seen = el => { const b = el.getBoundingClientRect(); return Math.min(b.bottom, innerHeight) - Math.max(b.top, 0); };
+    return $$('.lesson').reduce((best, el) => !best || seen(el) > seen(best) ? el : best, null);
+  },
+  on(e) {
+    if (e.defaultPrevented || e.isComposing || e.repeat || document.body.classList.contains('is-dragging')) return;
+    const t = e.target;
+    if (Keys.typing(t)) {
+      if (!$('.overlay') && !t.closest('form') && (e.key === 'Escape' || (e.key === 'Enter' && Keys.mod(e)))) { e.preventDefault(); t.blur(); }
+      return;
+    }
+    if (!Keys.plain(e)) return;
+    if (e.key === ' ' && $('#dock') && !t.closest('button, a, summary, input')) { e.preventDefault(); Player.toggle(); return; }
+    if ($('.overlay')) return;
+    if (e.key === '?') { e.preventDefault(); Keys.help(); return; }
+    if ($('.session') || e.shiftKey) return;
+    const k = e.key.toLowerCase(), l = Keys.lesson();
+    const b = $('#p-title') ? (k === 'l' ? $('#add-lesson') : l && { n: $('[data-additem]', l), p: $('[data-addphotos]', l), s: $('.lesson-head a[href^="#/session"]', l) }[k])
+      : $('#new-plan') ? (k === 'n' ? $('#new-plan') : $(`[data-level="${/^[1-4]$/.test(k) ? k : 0}"]`)) : null;
+    if (b) { e.preventDefault(); b.click(); }
+  },
+};
+document.addEventListener('keydown', Keys.on);
+
 /* ---------- UI primitives ---------- */
 function toast(msg, ms = 2600) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('show');
@@ -183,18 +230,27 @@ function modal(html, { narrow = false, onOpen } = {}) {
     ov.className = 'overlay';
     ov.innerHTML = `<div class="sheet ${narrow ? 'narrow' : ''}" role="dialog" aria-modal="true">${html}</div>`;
     document.body.appendChild(ov);
-    const close = val => { ov.remove(); document.removeEventListener('keydown', onKey); resolve(val); };
-    const onKey = e => { if (e.key === 'Escape') close(null); };
+    const close = val => {
+      if (ov.contains(document.activeElement)) document.activeElement.blur(); // saves text that is still being typed
+      ov.remove(); document.removeEventListener('keydown', onKey); resolve(val);
+    };
+    let keys = null; // extra shortcuts, returned by onOpen; true means handled
+    const onKey = e => {
+      if (e.isComposing || $$('.overlay').pop() !== ov) return; // only the window in front reacts
+      if (e.key === 'Escape') { e.preventDefault(); close(null); return; }
+      if (keys && keys(e)) { e.preventDefault(); return; }
+      if (e.key === 'Enter' && Keys.mod(e) && !e.shiftKey && !e.altKey) { e.preventDefault(); const b = $('[data-enter]', ov); if (b && !e.repeat) b.click(); }
+    };
     document.addEventListener('keydown', onKey);
     ov.addEventListener('click', e => { if (e.target === ov) close(null); });
     ov.addEventListener('click', e => { const b = e.target.closest('[data-close]'); if (b) close(b.dataset.close === '' ? null : b.dataset.close); });
-    if (onOpen) onOpen(ov.firstElementChild, close);
+    if (onOpen) keys = onOpen(ov.firstElementChild, close);
     const f = ov.querySelector('[autofocus]'); if (f) setTimeout(() => f.focus(), 30);
   });
 }
 function confirmDialog(title, body, okLabel = 'OK', danger = false) {
   return modal(`<div class="sheet-head"><h2>${esc(title)}</h2></div><p class="muted">${body}</p>
-    <div class="actions"><button class="btn" data-close="">Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-close="ok">${esc(okLabel)}</button></div>`, { narrow: true }).then(v => v === 'ok');
+    <div class="actions"><button class="btn" data-close="">Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" ${danger ? '' : 'data-enter'} data-close="ok">${esc(okLabel)}</button></div>`, { narrow: true }).then(v => v === 'ok');
 }
 function choiceDialog(title, body, choices) {
   return modal(`<div class="sheet-head"><h2>${esc(title)}</h2></div><div class="muted">${body}</div>
@@ -967,9 +1023,19 @@ async function renderPlan(id) {
     const files = await pickFiles({ accept: '.zip,application/zip' });
     if (files[0]) await importLessonFileInto(p, files[0]);
   };
+  const openItem = async (li, ii, isNew) => {
+    let r = await editItem(p, li, ii, isNew);
+    while (r) {
+      if (r.insertAfter !== undefined) { // add one straight after the open step
+        const it = newItem(''); if (isRoutineLevel(p.level)) it.kind = 'step';
+        const at = r.insertAfter + 1; p.lessons[li].items.splice(at, 0, it); await savePlan(p); r = await editItem(p, li, at, true);
+      } else r = await editItem(p, li, r.show, false, true);
+    }
+    const y = scrollY; await renderPlan(id); scrollTo(0, y);
+  };
   $$('[data-additem]', v).forEach(b => b.onclick = async () => {
     const li = +b.dataset.additem; const it = newItem(''); if (isRoutineLevel(p.level)) it.kind = 'step'; p.lessons[li].items.push(it); await save();
-    await editItem(p, li, p.lessons[li].items.length - 1, true); renderPlan(id);
+    await openItem(li, p.lessons[li].items.length - 1, true);
   });
   $$('[data-addphotos]', v).forEach(b => b.onclick = async () => {
     const li = +b.dataset.addphotos;
@@ -987,14 +1053,7 @@ async function renderPlan(id) {
     let at = 0; l.items.forEach((x, i) => { if (isSetting(x)) at = i + 1; });
     l.items.splice(at, 0, it); await save(); renderPlan(id);
   });
-  $$('[data-item]', v).forEach(b => b.onclick = async () => {
-    const [li, ii] = b.dataset.item.split(':').map(Number); let r = await editItem(p, li, ii);
-    while (r && r.insertAfter !== undefined) { // add one straight after the open step
-      const it = newItem(''); if (isRoutineLevel(p.level)) it.kind = 'step';
-      const at = r.insertAfter + 1; p.lessons[li].items.splice(at, 0, it); await savePlan(p); r = await editItem(p, li, at, true);
-    }
-    const y = scrollY; await renderPlan(id); scrollTo(0, y);
-  });
+  $$('[data-item]', v).forEach(b => b.onclick = () => openItem(...b.dataset.item.split(':').map(Number)));
   enableDrag(p, v);
   $$('[data-qa]', v).forEach(d => QA.mount(p, +d.dataset.qa, d));
   for (const el of $$('[data-img]', v)) { if (el.dataset.img) blobUrl(el.dataset.img).then(u => { if (u) el.style.backgroundImage = `url("${u}")`; }); }
@@ -1039,7 +1098,7 @@ const QA = {
     const wire = box => $$('textarea', box).forEach(ta => {
       const empty = () => box.classList.toggle('empty', !$$('textarea', box).some(x => x.value.trim()));
       ta.oninput = () => { empty(); fit(ta); }; fit(ta);
-      ta.onkeydown = e => { if (e.key !== 'Enter' || e.isComposing) return; e.preventDefault(); const all = $$('.qa-pair textarea', el).filter(x => x.offsetParent), n = all[all.indexOf(ta) + 1]; if (n) n.focus(); else ta.blur(); };
+      ta.onkeydown = e => { if (e.key !== 'Enter' || e.isComposing || Keys.mod(e)) return; e.preventDefault(); const all = $$('.qa-pair textarea', el).filter(x => x.offsetParent), n = all[all.indexOf(ta) + 1]; if (n) n.focus(); else ta.blur(); };
       ta.onchange = () => {
         let it = byId(box.dataset.q); const val = ta.value.trim();
         if (!it) { if (!val) return; it = newItem(''); it.kind = 'qa'; it.qtype = box.dataset.t; lesson().items.push(it); box.dataset.q = it.id; }
@@ -1129,14 +1188,14 @@ function textPrompt(title, value = '', placeholder = '') {
   return new Promise(resolve => {
     modal(`<div class="sheet-head"><h2>${esc(title)}</h2></div>
       <form id="tp"><input class="input" style="width:100%" id="tp-in" value="${esc(value)}" placeholder="${esc(placeholder)}" autofocus>
-      <div class="actions"><button type="button" class="btn" data-close="">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`,
+      <div class="actions"><button type="button" class="btn" data-close="">Cancel</button><button class="btn primary" type="submit" data-enter>Save</button></div></form>`,
       { narrow: true, onOpen: (sh, close) => { $('#tp', sh).onsubmit = e => { e.preventDefault(); close($('#tp-in', sh).value.trim()); }; } })
       .then(v => resolve(v || null));
   });
 }
 
 /* ---------- Item editor ---------- */
-function editItem(p, li, ii, isNew = false) {
+function editItem(p, li, ii, isNew = false, focus = isNew) {
   const lesson = p.lessons[li];
   const it = lesson.items[ii];
   const routine = isRoutineLevel(p.level);
@@ -1146,24 +1205,24 @@ function editItem(p, li, ii, isNew = false) {
   const peers = lessonOrder(p.level, lesson).filter(o => o.kind === ord.kind).map(o => o.ii), at = peers.indexOf(ii);
   return modal(`<div class="sheet-head"><h2>${heading}</h2><button class="btn ghost icon" data-close="" aria-label="Close">${ICON.x}</button></div>
     <div class="editor-img" id="e-img">${ICON.image}</div>
-    <div class="row"><button class="btn small" id="e-photo">${it.imageId ? 'Replace photo' : 'Add photo'}</button>${it.imageId ? '<button class="btn small ghost danger" id="e-rmphoto">Remove photo</button>' : ''}</div>
+    <div class="row"><button class="btn small" id="e-photo" title="${Keys.alt}P">${it.imageId ? 'Replace photo' : 'Add photo'}</button>${it.imageId ? '<button class="btn small ghost danger" id="e-rmphoto">Remove photo</button>' : ''}</div>
     ${routine && !isQA(it) ? `<label class="row small" style="margin-top:10px"><input type="checkbox" id="e-setting" ${isSetting(it) ? 'checked' : ''}> Setting photo (not a step)</label>` : ''}
     <label class="label" for="e-label">${isQA(it) ? 'Question' : routine && !isSetting(it) ? 'Step' : 'Label / prompt'}</label>
-    <input class="input" style="width:100%" id="e-label" value="${esc(it.label)}" placeholder="e.g. potong bawang" ${isNew ? 'autofocus' : ''}>
+    <input class="input" style="width:100%" id="e-label" value="${esc(it.label)}" placeholder="e.g. potong bawang" ${focus ? 'autofocus' : ''}>
     <span class="label">Recordings</span>
     <ul class="rec-list" id="e-recs"></ul>
-    <div class="row"><button class="btn rec" id="e-rec">${ICON.mic} Record</button><button class="btn small" id="e-addaudio">Add audio file</button></div>
+    <div class="row"><button class="btn rec" id="e-rec" title="${Keys.alt}R">${ICON.mic} Record</button><button class="btn small" id="e-addaudio">Add audio file</button></div>
     <label class="label" for="e-trans">${isQA(it) ? 'Answer' : 'Transcription'}</label>
     <textarea class="input" id="e-trans" placeholder="What the helper said">${esc(it.transcription)}</textarea>
     <label class="label" for="e-notes">Notes</label>
     <textarea class="input" id="e-notes" placeholder="Meaning, grammar, culture notes">${esc(it.notes)}</textarea>
-    ${ord.kind === 'setting' || ord.kind === 'qa' ? '' : `<div class="row" style="margin-top:14px"><button class="btn small" id="e-insert">+ Insert ${routine ? 'step' : 'item'} after this</button></div>`}
+    ${ord.kind === 'setting' || ord.kind === 'qa' ? '' : `<div class="row" style="margin-top:14px"><button class="btn small" id="e-insert">+ Insert ${routine ? 'step' : 'item'} after this <kbd>${Keys.cmd}${Keys.shift}${Keys.enter}</kbd></button></div>`}
     <div class="actions">
       <button class="btn ghost danger" id="e-del">${ICON.trash} Delete ${isQA(it) ? 'question' : 'item'}</button>
       <div class="spacer"></div>
       <button class="btn ghost icon ${isQA(it) ? 'hidden' : ''}" id="e-up" ${at === 0 ? 'disabled' : ''} aria-label="Move earlier">${ICON.up}</button>
       <button class="btn ghost icon ${isQA(it) ? 'hidden' : ''}" id="e-down" ${at === peers.length - 1 ? 'disabled' : ''} aria-label="Move later">${ICON.down}</button>
-      <button class="btn primary" data-close="">Done</button>
+      <button class="btn primary" data-close="" data-enter>Done <kbd>${Keys.cmd}${Keys.enter}</kbd></button>
     </div>`, {
     onOpen: (sh, close) => {
       const save = () => savePlan(p);
@@ -1228,8 +1287,27 @@ function editItem(p, li, ii, isNew = false) {
       const mv = async d => { const j = peers[at + d]; [lesson.items[ii], lesson.items[j]] = [lesson.items[j], lesson.items[ii]]; await save(); close(null); };
       $('#e-up', sh).onclick = () => mv(-1);
       $('#e-down', sh).onclick = () => mv(1);
+      return e => {
+        if (e.key === 'Enter' && Keys.mod(e) && e.shiftKey) { if (ins && !e.repeat) ins.click(); return true; }
+        if (!Keys.onlyAlt(e)) return false;
+        const d = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+        if (d) { const j = peers[at + d]; if (j !== undefined && !e.repeat) close({ show: j }); return true; }
+        const b = { KeyP: '#e-photo', KeyR: '#e-rec' }[e.code];
+        if (b && !e.repeat) $(b, sh).click();
+        return !!b;
+      };
     },
-  }).then(async r => { Player.stop(); if (Recorder.active) await Recorder.stop(); return r; });
+  }).then(async r => {
+    Player.stop();
+    if (Recorder.active) { // closed while recording: keep what was said
+      const free = Sync.hold();
+      try {
+        const blob = await Recorder.stop();
+        if (blob && blob.size && lesson.items.includes(it)) { const name = nextRecName(it, blob.type); it.recordings.push({ id: uid(), name, blobId: await putBlob(blob, name) }); await savePlan(p); toast('Recording saved'); }
+      } finally { free(); }
+    }
+    return r;
+  });
 }
 
 /* ---------- Session mode ---------- */
@@ -1356,6 +1434,7 @@ async function renderSession(id, startLesson, startAll) {
     if (e.target.type === 'range' || $('.overlay')) return;
     if (e.key === 'ArrowRight') go(1); else if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'Escape') exit();
     else if (e.key === ' ') { e.preventDefault(); const b = $('#s-play', wrap); if (b) b.click(); }
+    else if (Keys.plain(e) && !e.repeat) { const b = { r: '#s-rec', a: '#s-auto' }[e.key.toLowerCase()]; if (b && $(b, wrap)) $(b, wrap).click(); }
   };
   document.addEventListener('keydown', onKey);
   paint();
@@ -1820,6 +1899,7 @@ async function renderData() {
   }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ($('#keys-btn')) $('#keys-btn').onclick = () => Keys.help();
   route();
   Sync.start();
 })();
