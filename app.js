@@ -925,6 +925,93 @@ function enableDrag(p, v) {
     };
   });
 }
+/* ---------- dropping photos in from Finder, Photos or another app ----------
+   On a step without a photo: fills it. On one that has a photo: goes in before or after it.
+   Elsewhere in a lesson: goes at the end of the steps (or setting photos). In the editor: that step's photo. */
+const Drop = {
+  mark: null, timer: 0, queue: Promise.resolve(),
+  hasFiles: e => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files'),
+  isPhoto: f => /^image\//.test(f.type) || /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|tiff?)$/i.test(f.name),
+  clear() { clearTimeout(Drop.timer); if (Drop.mark) Drop.mark[0].classList.remove(Drop.mark[1]); Drop.mark = null; },
+  show(el, cls) {
+    if (!Drop.mark || Drop.mark[0] !== el || Drop.mark[1] !== cls) { Drop.clear(); el.classList.add(cls); Drop.mark = [el, cls]; }
+    clearTimeout(Drop.timer); Drop.timer = setTimeout(Drop.clear, 600); // dragover keeps repeating until the drag leaves or ends
+  },
+  // where the photos would go: { el, cls } to highlight, plus what to do with them
+  target(e) {
+    const ov = $$('.overlay').pop();
+    if (ov) { const sh = ov.firstElementChild; return sh.dropPhoto ? { el: $('#e-img', sh), cls: 'drop-on', editor: sh.dropPhoto } : null; }
+    const p = $('#p-title') && planById(location.hash.split('/')[2]); if (!p) return null;
+    const all = $$('.lesson'), sec = e.target.closest('.lesson') || (all.length === 1 ? all[0] : null); if (!sec) return null;
+    const lid = p.lessons[+sec.dataset.li].id, cell = e.target.closest('.item-cell');
+    if (cell) {
+      const kind = cell.dataset.cell.split(':')[1], base = { p, lid, kind, id: cell.dataset.id };
+      if (!$('.item-img', cell).dataset.img) return { ...base, el: cell, cls: 'drop-on', how: 'fill' };
+      const b = cell.getBoundingClientRect(), after = e.clientX > b.left + b.width / 2;
+      return { ...base, el: cell, cls: after ? 'drop-after' : 'drop-before', how: after ? 'after' : 'before' };
+    }
+    const set = $('[data-addsetting]', sec), grid = set && set.parentElement;
+    const setting = !!grid && e.target.closest('.item-grid') === grid;
+    return { p, lid, kind: setting ? 'setting' : 'item', how: 'end', el: setting ? set : $('[data-addphotos]', sec), cls: 'drop-on' };
+  },
+  // HEIC and TIFF don't show in every browser, so they are stored as JPEG; null if this browser can't open one
+  async ready(f) {
+    if (!/hei[cf]|tiff?/i.test(f.type + ' ' + extOf(f.name))) return f;
+    const url = URL.createObjectURL(f);
+    try {
+      const img = new Image(); img.src = url; await img.decode();
+      const k = Math.min(1, Math.sqrt(16e6 / (img.naturalWidth * img.naturalHeight))), c = document.createElement('canvas');
+      c.width = Math.floor(img.naturalWidth * k); c.height = Math.floor(img.naturalHeight * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const blob = await new Promise(ok => c.toBlob(ok, 'image/jpeg', .9));
+      return blob && new File([blob], f.name.replace(/\.[^.]+$/, '') + '.jpeg', { type: 'image/jpeg' });
+    } catch (e) { return null; } finally { URL.revokeObjectURL(url); }
+  },
+  async add(t, files) {
+    const { lid } = t, free = Sync.hold();
+    try {
+      const got = [];
+      for (const f0 of files) { const f = await Drop.ready(f0); if (f) got.push({ name: f.name.replace(/\.[^.]+$/, ''), imageName: 'image.' + (extOf(f.name) || 'jpeg'), imageId: await putBlob(f, f.name) }); }
+      while ($('.overlay')) await new Promise(ok => setTimeout(ok, 200)); // an open step is tied to its place in the list, so wait for it to close
+      const p = planById(t.p.id), l = p && p.lessons.find(x => x.id === lid), failed = files.length - got.length;
+      if (got.length && l) {
+        const items = l.items; let at = items.findIndex(x => x.id === t.id), rest = got;
+        if (at >= 0 && t.how === 'fill' && !items[at].imageId) {
+          const it = items[at]; it.imageId = got[0].imageId; it.imageName = got[0].imageName; if (!it.label) it.label = got[0].name;
+          rest = got.slice(1);
+        }
+        if (at < 0) { at = items.length; if (t.kind === 'setting') { at = 0; items.forEach((x, i) => { if (isSetting(x)) at = i + 1; }); } }
+        else if (t.how !== 'before') at++;
+        let n = items.filter(isSetting).length;
+        items.splice(at, 0, ...rest.map(g => {
+          const set = t.kind === 'setting', it = newItem(set ? 'Setting Photo ' + ++n : g.name);
+          if (isRoutineLevel(p.level)) it.kind = set ? 'setting' : 'step';
+          it.imageId = g.imageId; it.imageName = g.imageName; return it;
+        }));
+        await savePlan(p);
+        if ($('#p-title') && location.hash.split('/')[2] === p.id) { const y = scrollY; await renderPlan(p.id); scrollTo(0, y); }
+      }
+      toast([got.length && `Added ${got.length} photo${got.length === 1 ? '' : 's'}`, failed && `${failed} couldn’t be opened in this browser. Try JPEG.`].filter(Boolean).join('. '), failed ? 5000 : 2600);
+    } catch (e) { console.error(e); toast('Could not save the photos: ' + (e.message || e), 5000); } finally { free(); }
+  },
+  over(e) {
+    if (e.defaultPrevented || !Drop.hasFiles(e)) return; // the import box handles its own
+    e.preventDefault(); // a missed drop must not open the photo in place of the app
+    const t = Drop.target(e); e.dataTransfer.dropEffect = t ? 'copy' : 'none';
+    if (t) Drop.show(t.el, t.cls); else Drop.clear();
+  },
+  drop(e) {
+    if (e.defaultPrevented || !Drop.hasFiles(e)) return;
+    e.preventDefault(); const t = Drop.target(e); Drop.clear(); if (!t) return;
+    const files = [...e.dataTransfer.files].filter(Drop.isPhoto).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (!files.length) { toast('Only photos can be dropped here'); return; }
+    if (t.editor) { t.editor(files); return; }
+    if (document.activeElement) document.activeElement.blur(); // saves text that is still being typed
+    Drop.queue = Drop.queue.then(() => Drop.add(t, files));
+  },
+};
+document.addEventListener('dragover', Drop.over);
+document.addEventListener('drop', Drop.drop);
 async function renderPlan(id) {
   if (QA.finish) await QA.finish();
   const p = planById(id);
@@ -973,14 +1060,14 @@ async function renderPlan(id) {
         <div class="sub-label">Steps <span class="muted">${st.length}</span></div>
         <div class="item-grid">${st.map(o => itemCard(l.items[o.ii], li, o.ii, 'Step ' + o.n)).join('')}
           <button class="add-card" data-additem="${li}">+ Add step</button>
-          <button class="add-card" data-addphotos="${li}">+ Add step photos</button>
+          <button class="add-card" data-addphotos="${li}"><span>+ Add step photos</span><span class="drop-hint">or drop them here</span></button>
         </div>
         ${st.length ? `<a class="btn small all-link" href="#/session/${p.id}/${li}/all">${ICON.mic} All steps together${(n => n ? ` <span class="muted">${n} recording${n === 1 ? '' : 's'}</span>` : '')((l.items.find(isStory) || { recordings: [] }).recordings.length)}</a>` : ''}
         <details class="qa" data-qa="${li}" ${QA.open.has(l.id) ? 'open' : ''}></details>`; })() : `
         <div class="item-grid">
           ${l.items.map((it, ii) => itemCard(it, li, ii, pad2(ii + 1))).join('')}
           <button class="add-card" data-additem="${li}">+ Add item</button>
-          <button class="add-card" data-addphotos="${li}">+ Add photos</button>
+          <button class="add-card" data-addphotos="${li}"><span>+ Add photos</span><span class="drop-hint">or drop them here</span></button>
         </div>`}
       </section>`).join('')}
     </div>
@@ -1253,12 +1340,21 @@ function editItem(p, li, ii, isNew = false, focus = isNew) {
       $('#e-label', sh).onchange = e => { it.label = e.target.value.trim(); save(); };
       $('#e-trans', sh).onchange = e => { it.transcription = e.target.value; save(); };
       $('#e-notes', sh).onchange = e => { it.notes = e.target.value; save(); };
-      $('#e-photo', sh).onclick = async () => {
-        const [f] = await pickFiles({ accept: 'image/*' }); if (!f) return;
-        if (it.imageId) Sync.release([it.imageId], true);
-        it.imageId = await putBlob(f, f.name); it.imageName = 'image.' + (extOf(f.name) || 'jpeg');
+      const setPhoto = async f => {
+        const old = it.imageId; it.imageId = await putBlob(f, f.name); if (old) Sync.release([old], true);
+        it.imageName = 'image.' + (extOf(f.name) || 'jpeg');
         if (!it.label) { it.label = f.name.replace(/\.[^.]+$/, ''); $('#e-label', sh).value = it.label; }
         await save(); paintImg(); $('#e-photo', sh).textContent = 'Replace photo';
+      };
+      $('#e-photo', sh).onclick = async () => { const [f] = await pickFiles({ accept: 'image/*' }); if (f) await setPhoto(f); };
+      sh.dropPhoto = async files => {
+        if (files.length > 1) { toast('Drop one photo here, or several on the plan page'); return; }
+        const free = Sync.hold();
+        try {
+          if (it.imageId && !await confirmDialog('Replace photo?', `The current photo will be removed ${everywhere()}.`, 'Replace')) return;
+          const f = await Drop.ready(files[0]); if (!f) { toast('This photo couldn’t be opened in this browser. Try JPEG.', 5000); return; }
+          if (sh.isConnected) await setPhoto(f);
+        } catch (e) { console.error(e); toast('Could not save the photo: ' + (e.message || e), 5000); } finally { free(); }
       };
       const rm = $('#e-rmphoto', sh);
       if (rm) rm.onclick = async () => { Sync.release([it.imageId], true); it.imageId = null; it.imageName = ''; await save(); paintImg(); rm.remove(); };
